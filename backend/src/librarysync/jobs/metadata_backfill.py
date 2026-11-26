@@ -12,7 +12,7 @@ from librarysync.core.metadata_enrichment import (
     is_watch_state_placeholder,
     missed_recently,
     no_recent_lookup_miss_clause,
-    settle_placeholder_lookup,
+    settle_metadata_lookup,
     watch_state_placeholder_clause,
 )
 from librarysync.core.metadata_providers import load_random_provider
@@ -148,7 +148,16 @@ async def _backfill_media_items(
         watch_state_placeholder_clause(),
         no_recent_lookup_miss_clause(now),
     )
-    union_ids = union_all(direct_ids, episode_ids, placeholder_ids).subquery()
+    watchlist_ids = (
+        select(WatchlistItem.media_item_id.label("media_item_id"))
+        .join(MediaItem, MediaItem.id == WatchlistItem.media_item_id)
+        .where(
+            MediaItem.poster_url.is_(None),
+            no_recent_lookup_miss_clause(now),
+            WatchlistItem.status != "removed",
+        )
+    )
+    union_ids = union_all(direct_ids, episode_ids, placeholder_ids, watchlist_ids).subquery()
 
     missing_predicate = _missing_metadata_predicate(tmdb_required)
     episode_predicate = _episode_refresh_predicate(tmdb_required, episode_refresh_cutoff)
@@ -213,7 +222,7 @@ async def _backfill_media_items(
                         outcome=outcome,
                     )
                     if placeholder:
-                        settle_placeholder_lookup(media_item, outcome, now)
+                        settle_metadata_lookup(media_item, outcome, now)
                     elif outcome.retry_at is None:
                         media_item.metadata_refreshed_at = now
                     if outcome.retry_at is not None:
