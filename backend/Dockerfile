@@ -50,10 +50,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM python:3.15-slim
 
-# Upgrade the runtime's zlib1g for CVE-2026-85091 without a distro-wide upgrade.
+# Apply the runtime fixes for CVE-2026-85091 (zlib1g) and CVE-2026-124851 (libzstd1).
 RUN apt-get -o APT::Update::Error-Mode=any update && \
-    apt-get install -y --no-install-recommends --no-remove --only-upgrade -t trixie-security zlib1g && \
+    apt-get install -y --no-install-recommends --no-remove --only-upgrade -t trixie-security zlib1g libzstd1 && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
