@@ -9,14 +9,14 @@ description = "librarySync backend"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi>=0.165.0",
-  "uvicorn[standard]>=0.54.0",
+  "uvicorn[standard]>=0.55.0",
   "jinja2>=3.1.6",
-  "sqlalchemy>=2.1.3",
+  "sqlalchemy>=2.1.9",
   "alembic>=1.20.0",
   "psycopg[binary]>=3.3.9",
-  "pydantic>=2.13.5",
+  "pydantic>=2.14.4",
   "python-dotenv>=1.2.4",
-  "httpx>=0.28.1",
+  "httpx>=0.29.0",
   "mcp>=2.3.0,<3",
   "bcrypt>=5.0.0",
   "cryptography>=50.0.2",
@@ -42,7 +42,7 @@ librarysync = [
 ]
 
 [dependency-groups]
-dev = ["ruff>=0.16.10", "pytest>=9.1.1", "pytest-asyncio>=1.4.0", "aiosqlite>=0.22.1"]
+dev = ["ruff>=0.16.10", "pytest>=9.1.1", "pytest-asyncio>=1.5.0", "aiosqlite>=0.22.1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
