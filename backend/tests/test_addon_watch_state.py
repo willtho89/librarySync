@@ -74,7 +74,9 @@ def movie_event(event="stop", **overrides):
     }
 
 
-async def run_backfill(db, monkeypatch, provider, batch_size=metadata_backfill.METADATA_BACKFILL_BATCH_SIZE):
+async def run_backfill(
+    db, monkeypatch, provider, batch_size=metadata_backfill.METADATA_BACKFILL_BATCH_SIZE, *, tmdb_required=False
+):
     monkeypatch.setattr(metadata_backfill, "extend_scheduled_job", AsyncMock())
     now = datetime.now(timezone.utc)
     # SQLite reads timestamps back without a time zone, so the bucket stays loaded for the limiter to reuse.
@@ -91,8 +93,8 @@ async def run_backfill(db, monkeypatch, provider, batch_size=metadata_backfill.M
         batch_size,
         None,
         now=now,
-        tmdb_required=False,
-        episode_refresh_cutoff=now,
+        tmdb_required=tmdb_required,
+        episode_refresh_cutoff=now - timedelta(days=1),
         metadata_refresh_delta=metadata_backfill.METADATA_BACKFILL_METADATA_REFRESH_DELTA,
         force_metadata_refresh=True,
         force_episode_refresh=False,
@@ -647,7 +649,7 @@ async def test_anime_lookup_that_cannot_ask_any_provider_makes_no_request(contex
     anilist.search.assert_not_awaited()
     assert outcome.requests == 0
     now = datetime.now(timezone.utc)
-    assert metadata_enrichment.settle_placeholder_lookup(media, outcome, now) == "not_attempted"
+    assert metadata_enrichment.settle_metadata_lookup(media, outcome, now) == "not_attempted"
     assert metadata_enrichment.LOOKUP_MISS_KEY not in media.raw
 
 
@@ -855,6 +857,46 @@ async def test_episode_refresh_charges_the_provider_owner_for_every_request(cont
     assert bucket.tokens < 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity,windows", [(2, 3), (4, 2)])
+async def test_episode_refresh_resumes_across_budget_windows(context, monkeypatch, capacity, windows):
+    _, db, _ = context
+    show = MediaItem(
+        media_type="tv", title="Fictional Series", tmdb_id="1396", imdb_id="tt0000002", tvdb_id="2", poster_url=POSTER
+    )
+    bucket = tmdb_bucket(float(capacity))
+    db.add_all([show, bucket])
+    await db.commit()
+    show_id = show.id
+    tmdb_limited_to(monkeypatch, float(capacity))
+    episodes_two = (200, {"episodes": [{"episode_number": 1, "id": 62086, "name": "Second Season"}]})
+    sent = scripted_http(monkeypatch, tmdb, [SEASONS] * 2 + [EPISODES] * 2 + [episodes_two] * 2)
+
+    for window in range(windows):
+        bucket.tokens = float(capacity)
+        bucket.last_refill_at = datetime.now(timezone.utc)
+        start = len(sent)
+        if window == 0:
+            await watchlist.backfill_show_episodes(db, "user-two", show, provider_override=real_tmdb())
+            # Another metadata gap must not drain the bucket ahead of a pending season.
+            show.tvdb_id = None
+        else:
+            # The periodic worker must pick up the committed checkpoint even if
+            # the title has no watches or remaining gaps in its main metadata.
+            await run_backfill(db, monkeypatch, real_tmdb(), tmdb_required=True)
+        assert len(sent) - start <= capacity
+        await db.commit()
+        db.expunge(show)
+        show = await db.get(MediaItem, show_id)
+
+    episodes = await db.scalars(select(EpisodeItem.season_number).order_by(EpisodeItem.season_number))
+    assert episodes.all() == [1, 2]
+    assert [request.url.path for request in sent] == [
+        f"/3/tv/1396{path}" for path in ("", "", "/season/1", "/season/1", "/season/2", "/season/2")
+    ]
+    assert await db.scalar(select(RateLimitBucket.user_id)) == "user-one"
+
+
 def test_long_retry_after_is_honoured_up_to_a_day():
     assert process_outbox._throttle_delay(7200) == timedelta(hours=2)
     assert process_outbox._throttle_delay(None) == timedelta(seconds=60)
@@ -940,11 +982,11 @@ async def test_title_the_provider_does_not_know_is_a_confirmed_miss(context):
         db, "user-one", media, None, provider_overrides={"tmdb": provider}, use_overrides_only=True, outcome=outcome
     )
     now = datetime.now(timezone.utc)
-    assert metadata_enrichment.settle_placeholder_lookup(media, outcome, now) == "missed"
+    assert metadata_enrichment.settle_metadata_lookup(media, outcome, now) == "missed"
     assert media.raw[metadata_enrichment.LOOKUP_MISS_KEY] == now.isoformat()
     # A miss already in its cooldown is not rewritten, so the shared catalog is not rebuilt for nothing.
     later = now + timedelta(hours=1)
-    assert metadata_enrichment.settle_placeholder_lookup(media, outcome, later) == "missed"
+    assert metadata_enrichment.settle_metadata_lookup(media, outcome, later) == "missed"
     assert media.raw[metadata_enrichment.LOOKUP_MISS_KEY] == now.isoformat()
 
 
@@ -1203,6 +1245,41 @@ async def test_backfill_looks_up_placeholders_that_are_only_rated(context, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recent_miss", [False, True])
+async def test_backfill_treats_the_placeholder_title_itself_as_missing(context, monkeypatch, recent_miss):
+    _, db, _ = context
+    media = placeholder("tt0000001", "1")
+    media.tvdb_id = "11"
+    media.poster_url = POSTER
+    media.year = 2026
+    media.overview = "Fixture synopsis"
+    media.genres = ["Drama"]
+    media.runtime_in_seconds = 3600
+    media.release_date = date(2026, 1, 1)
+    if recent_miss:
+        media.raw = {**media.raw, metadata_enrichment.LOOKUP_MISS_KEY: datetime.now(timezone.utc).isoformat()}
+    db.add(media)
+    await db.commit()
+    provider = tmdb_provider()
+    provider.get_details.return_value = MediaCandidate(
+        provider="tmdb",
+        provider_id="1",
+        media_type="movie",
+        title="Fictional Film",
+        year=2026,
+        poster_url=None,
+        imdb_id=None,
+    )
+
+    await run_backfill(db, monkeypatch, provider)
+
+    assert media.title == ("tt0000001" if recent_miss else "Fictional Film")
+    assert (media.metadata_refreshed_at is None) == recent_miss
+    assert provider.get_details.await_count == (0 if recent_miss else 1)
+    assert (media.poster_url, media.imdb_id, media.tmdb_id, media.tvdb_id) == (POSTER, "tt0000001", "1", "11")
+
+
+@pytest.mark.asyncio
 async def test_backfill_skips_watched_placeholders_with_a_recent_miss(context, monkeypatch):
     client, db, _ = context
     await client.post(f"{BASE}/watch_state/push/movie/tt0111161.json", json=movie_event())
@@ -1238,13 +1315,13 @@ async def test_backfill_rechecks_the_queue_and_commits_each_title(context, monke
     assert commit.await_count == 3
 
 
-async def import_watchlist(db, importer, entry, provider, poster_url=None):
-    source = await ensure_watchlist_source(
-        db, "user-one", provider, "personal", "watchlist", name=f"{provider} watchlist"
-    )
+async def import_watchlist(db, importer, entry, provider, poster_url=None, *, user_id="user-one"):
+    source = await ensure_watchlist_source(db, user_id, provider, "personal", "watchlist", name=f"{provider} watchlist")
     candidate = replace(importer._build_watchlist_candidate(entry, source=provider), poster_url=poster_url)
-    await process_watchlist_candidates(db, "user-one", provider, source, [candidate])
-    return (await db.scalars(select(OutboxJob).where(OutboxJob.job_type == "metadata_update"))).all()
+    await process_watchlist_candidates(db, user_id, provider, source, [candidate])
+    return (
+        await db.scalars(select(OutboxJob).where(OutboxJob.job_type == "metadata_update", OutboxJob.user_id == user_id))
+    ).all()
 
 
 IMPORTS = pytest.mark.parametrize(
@@ -1269,6 +1346,49 @@ async def test_watchlist_import_queues_one_lookup_for_titles_without_poster(cont
 async def test_watchlist_import_skips_titles_with_poster(context, importer, entry, provider):
     _, db, _ = context
     assert await import_watchlist(db, importer, entry, provider, poster_url=POSTER) == []
+
+
+@pytest.mark.asyncio
+async def test_other_watchlist_imports_do_not_enqueue_poster_jobs(context):
+    _, db, _ = context
+    assert await import_watchlist(db, trakt_import, TRAKT_ENTRY, "letterboxd") == []
+
+
+@pytest.mark.asyncio
+async def test_trakt_no_provider_does_not_block_a_simkl_import_for_another_account(context, monkeypatch):
+    _, db, _ = context
+    entry = {**TRAKT_ENTRY, "movie": {**TRAKT_ENTRY["movie"], "title": "Fictional Film"}}
+    [trakt_job] = await import_watchlist(db, trakt_import, entry, "trakt")
+    provider = tmdb_provider(owner="user-two")
+    provider.get_details.return_value = MediaCandidate(
+        provider="tmdb",
+        provider_id="585",
+        media_type="movie",
+        title="Fictional Film",
+        year=2001,
+        poster_url=POSTER,
+        imdb_id="tt0198781",
+    )
+
+    async def load_provider(self, name):
+        return provider if name == "tmdb" and self._user_id == "user-two" else None
+
+    monkeypatch.setattr(metadata_providers.MetadataProviderService, "load_provider", load_provider)
+    await watch_pipeline.process_metadata_update_job(db, trakt_job)
+    media = await db.get(MediaItem, trakt_job.payload["media_item_id"])
+    assert media.metadata_refreshed_at is None
+    assert metadata_enrichment.LOOKUP_MISS_KEY not in (media.raw or {})
+    provider.get_details.assert_not_awaited()
+    await finish_lookup_jobs(db)
+
+    simkl_entry = {"movie": {**SIMKL_ENTRY["movie"], "title": "Fictional Film"}}
+    [simkl_job] = await import_watchlist(db, simkl_import, simkl_entry, "simkl", user_id="user-two")
+    assert simkl_job.payload == trakt_job.payload
+    await watch_pipeline.process_metadata_update_job(db, simkl_job)
+    await db.commit()
+    assert media.poster_url == POSTER
+    assert media.metadata_refreshed_at is not None
+    assert await db.scalar(select(RateLimitBucket.user_id)) == "user-two"
 
 
 @pytest.mark.asyncio
@@ -1308,6 +1428,46 @@ async def add_posterless_watchlist_titles(db, count):
         await db.flush()
         db.add(WatchlistItem(user_id="user-one", media_item_id=media.id, type="movie", source="trakt"))
     await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 404, 422, 429, 503])
+async def test_backfill_only_cools_down_a_confirmed_poster_miss(context, monkeypatch, status):
+    _, db, _ = context
+    await add_posterless_watchlist_titles(db, 1)
+    headers = {"Retry-After": "120"} if status == 429 else {}
+    provider = tmdb_provider()
+    provider.get_details.side_effect = status_error(status, headers)
+
+    await run_backfill(db, monkeypatch, provider)
+
+    media = await db.scalar(select(MediaItem))
+    assert media.poster_url is None
+    assert media.metadata_refreshed_at is None
+    assert (metadata_enrichment.LOOKUP_MISS_KEY in (media.raw or {})) == (status == 404)
+    assert provider.get_details.await_count == 1
+    if status == 404:
+        await run_backfill(db, monkeypatch, provider)
+        assert provider.get_details.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_backfill_poster_lookup_with_no_applicable_id_does_not_record_an_attempt(context, monkeypatch):
+    _, db, _ = context
+    media = MediaItem(media_type="movie", title="Fictional Film", tvdb_id="1")
+    db.add(media)
+    await db.flush()
+    db.add(WatchlistItem(user_id="user-one", media_item_id=media.id, type="movie", source="simkl"))
+    await db.commit()
+    provider = tmdb_provider()
+
+    await run_backfill(db, monkeypatch, provider)
+
+    provider.get_details.assert_not_awaited()
+    provider.find_by_external_id.assert_not_awaited()
+    provider.search.assert_not_awaited()
+    assert media.metadata_refreshed_at is None
+    assert metadata_enrichment.LOOKUP_MISS_KEY not in (media.raw or {})
 
 
 @pytest.mark.asyncio

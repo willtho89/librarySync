@@ -25,6 +25,7 @@ from librarysync.core.metadata_enrichment import (
     MetadataLookupFailed,
     MetadataLookupThrottled,
     enrich_watched_metadata,
+    is_watch_state_placeholder,
     needs_metadata_lookup,
     refresh_episode_metadata,
     settle_metadata_lookup,
@@ -505,9 +506,10 @@ async def process_metadata_update_job(db: AsyncSession, job: OutboxJob) -> None:
         return
     if not needs_metadata_lookup(media_item):
         return
+    require_poster = not is_watch_state_placeholder(media_item)
     outcome = LookupOutcome(budgeted=True)
     await enrich_watched_metadata(db, job.user_id, media_item, None, outcome=outcome)
-    result = settle_metadata_lookup(media_item, outcome, datetime.now(timezone.utc))
+    result = settle_metadata_lookup(media_item, outcome, datetime.now(timezone.utc), require_poster=require_poster)
     if result == "throttled" and outcome.retry_at is not None:
         raise MetadataLookupThrottled(outcome.retry_at)
     if result == "failed":

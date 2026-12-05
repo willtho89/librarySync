@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from librarysync.core.metadata_enrichment import needs_metadata_lookup
 from librarysync.core.watch_pipeline import enqueue_metadata_update_job
 from librarysync.core.watchlist import (
+    WATCHLIST_TERMINAL_STATUSES,
     mark_watchlist_item_dropped,
     upsert_watchlist_item,
 )
@@ -95,10 +96,11 @@ async def process_watchlist_candidates(
             now=now,
         )
         seen_item_ids.append(item.id)
-        media = await db.get(MediaItem, item.media_item_id)
-        if media and needs_metadata_lookup(media):
-            # Trakt and SIMKL send no artwork, so a title without a poster gets a lookup for one.
-            await enqueue_metadata_update_job(db, user_id, media.id)
+        if provider in {"trakt", "simkl"} and item.status not in WATCHLIST_TERMINAL_STATUSES:
+            media = await db.get(MediaItem, item.media_item_id)
+            if media and needs_metadata_lookup(media, now):
+                # Trakt and SIMKL send no artwork.
+                await enqueue_metadata_update_job(db, user_id, media.id)
         if status in {"created", "restored"} and entry_key not in existing_entry_keys:
             imported += 1
             event = WatchEvent(

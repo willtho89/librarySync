@@ -107,8 +107,8 @@ class LookupOutcome:
             self.retry_at = datetime.now(timezone.utc) + timedelta(seconds=wait)
         elif status in {401, 403}:
             self.denied.append(f"{provider.provider}: {exc}")
-        elif status not in {400, 404, 422}:
-            # These are the provider's answer that the id names no title, so asking again cannot help.
+        elif status != 404:
+            # A rejected request is not evidence that the title or artwork does not exist.
             self.failed.append(f"{provider.provider}: {exc}")
 
 
@@ -247,7 +247,8 @@ def _needs_media_enrichment(media_item: MediaItem, episode_item: EpisodeItem | N
     ) and media_item.media_type == "tv"
     missing_raw = not media_item.raw
     return (
-        missing_ids
+        is_watch_state_placeholder(media_item)
+        or missing_ids
         or poster_missing
         or missing_year
         or episode_needs_tmdb
@@ -680,15 +681,16 @@ def missed_recently(media_item: MediaItem, now: datetime) -> bool:
     return now - missed < LOOKUP_MISS_COOLDOWN
 
 
-
 def no_recent_lookup_miss_clause(now: datetime):
     missed_at = MediaItem.raw[LOOKUP_MISS_KEY].as_string()
     return or_(missed_at.is_(None), missed_at < (now - LOOKUP_MISS_COOLDOWN).isoformat())
 
 
-def settle_metadata_lookup(media_item: MediaItem, outcome: LookupOutcome, now: datetime) -> str:
-    """Record what a lookup achieved. Only a resolved title with a poster counts as refreshed."""
-    if not _lookup_unresolved(media_item):
+def settle_metadata_lookup(
+    media_item: MediaItem, outcome: LookupOutcome, now: datetime, *, require_poster: bool = True
+) -> str:
+    """Only a resolved placeholder or an acquired poster counts as refreshed."""
+    if not is_watch_state_placeholder(media_item) and (not require_poster or media_item.poster_url):
         media_item.metadata_refreshed_at = now
         return "refreshed"
     if outcome.retry_at is not None:

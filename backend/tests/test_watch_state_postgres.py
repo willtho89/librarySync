@@ -3,6 +3,8 @@
 import asyncio
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -10,21 +12,25 @@ import pytest_asyncio
 from fastapi import FastAPI
 from librarysync.api.deps import get_db
 from librarysync.api.routes_addon_watch_state import router
+from librarysync.connectors.metadata.base import MediaCandidate
 from librarysync.core.metadata_enrichment import MetadataLookupThrottled
 from librarysync.core.watch_pipeline import process_metadata_update_job
 from librarysync.db.models import (
     Base,
     MediaItem,
     OutboxJob,
+    RateLimitBucket,
     StremioAddonConfig,
     User,
     WatchedItem,
+    WatchlistItem,
     WatchStateReceipt,
 )
+from librarysync.jobs import metadata_backfill
 from librarysync.jobs.watch_state import drain_watch_state
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_addon_watch_state import AT, movie_event
+from test_addon_watch_state import AT, POSTER, movie_event, tmdb_provider
 
 DATABASE = os.environ.get("WATCH_STATE_TEST_DATABASE_URL")
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(not DATABASE, reason="Isolated PostgreSQL test URL required")]
@@ -125,3 +131,69 @@ async def test_metadata_lookup_waits_for_a_title_another_worker_holds(pg_context
         with pytest.raises(MetadataLookupThrottled):
             await process_metadata_update_job(worker, job)
         await holder.rollback()
+
+
+async def test_backfill_and_another_accounts_poster_job_do_not_duplicate_requests(pg_context, monkeypatch):
+    _, factory = pg_context
+    async with factory() as db:
+        media = MediaItem(media_type="movie", title="Fictional Film", tmdb_id="11")
+        db.add_all([media, User(id="owner", username="owner", password_hash="unused")])
+        await db.flush()
+        db.add(WatchlistItem(user_id="u", media_item_id=media.id, type="movie", source="simkl"))
+        await db.commit()
+        media_id = media.id
+
+    requested, release_provider = asyncio.Event(), asyncio.Event()
+    provider = tmdb_provider(owner="owner")
+
+    async def details(*args):
+        requested.set()
+        await release_provider.wait()
+        return MediaCandidate(
+            provider="tmdb",
+            provider_id="11",
+            media_type="movie",
+            title="Fictional Film",
+            year=2026,
+            imdb_id=None,
+            poster_url=POSTER,
+        )
+
+    provider.get_details.side_effect = details
+    monkeypatch.setattr(metadata_backfill, "extend_scheduled_job", AsyncMock())
+    now = datetime.now(timezone.utc)
+    async with factory() as backfill, factory() as outbox:
+        job = OutboxJob(
+            user_id="u", target_provider="internal", job_type="metadata_update", payload={"media_item_id": media_id}
+        )
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(
+                metadata_backfill._backfill_media_items(
+                    backfill,
+                    "u",
+                    1,
+                    None,
+                    now=now,
+                    tmdb_required=False,
+                    episode_refresh_cutoff=now,
+                    metadata_refresh_delta=timedelta(days=14),
+                    force_metadata_refresh=True,
+                    force_episode_refresh=False,
+                    provider_overrides={"tmdb": provider},
+                    use_overrides_only=True,
+                )
+            )
+            try:
+                await asyncio.wait_for(requested.wait(), timeout=5)
+                with pytest.raises(MetadataLookupThrottled):
+                    await asyncio.wait_for(process_metadata_update_job(outbox, job), timeout=5)
+            finally:
+                release_provider.set()
+        # A retry must reread the committed poster and settle without a second request.
+        await process_metadata_update_job(outbox, job)
+        row = await outbox.get(MediaItem, media_id)
+        assert row.poster_url == POSTER
+        assert row.metadata_refreshed_at is not None
+        buckets = await outbox.execute(select(RateLimitBucket.user_id, RateLimitBucket.provider))
+        assert buckets.all() == [("owner", "tmdb")]
+    provider.get_details.assert_awaited_once_with("11", "movie")

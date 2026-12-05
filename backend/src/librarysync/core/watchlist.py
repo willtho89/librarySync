@@ -3,9 +3,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from librarysync.connectors.metadata.base import EpisodeMetadataProvider
 from librarysync.core.catalog_ordering import build_show_progress_subquery
@@ -23,6 +24,7 @@ from librarysync.db.models import (
 logger = logging.getLogger(__name__)
 
 WATCHLIST_IMPORT_KEY = "watchlist_import"
+EPISODE_BACKFILL_KEY = "tmdb_episode_backfill"
 LEGACY_WATCHLIST_STATUS_MAP = {
     "active": "added",
     "waiting": "watched",
@@ -378,6 +380,24 @@ async def backfill_show_episodes(
         if not provider or not isinstance(provider, EpisodeMetadataProvider):
             return False
 
+    # Read the checkpoint under the same title lock as the metadata backfill. Skip a
+    # busy title rather than waiting while a caller may already hold a rate-limit bucket.
+    locked = (
+        await db.execute(
+            select(MediaItem.raw, MediaItem.tmdb_id)
+            .where(MediaItem.id == media_item.id)
+            .with_for_update(skip_locked=True)
+        )
+    ).first()
+    if locked is None:
+        return False
+    state = inspect(media_item).attrs
+    if not state.tmdb_id.history.has_changes() and media_item.tmdb_id != locked.tmdb_id:
+        # A concurrent worker changed the show's identity; don't fetch with the stale ID.
+        return False
+    if not state.raw.history.has_changes():
+        set_committed_value(media_item, "raw", locked.raw)
+
     media_dirty = False
     if not media_item.tmdb_id:
         if media_item.imdb_id and provider.capabilities.supports_external_id:
@@ -411,45 +431,80 @@ async def backfill_show_episodes(
         if not media_item.tmdb_id:
             return False
 
-    if not await _acquire_rate_limit(db, provider, "seasons"):
-        return False
-    try:
-        seasons = await provider.list_seasons(media_item.tmdb_id)
-    except Exception as exc:
-        logger.warning("TMDB season lookup failed for %s: %s", media_item.id, exc)
-        return False
-    refreshed = True
-    rate_limited = False
+    stored_raw = locked.raw if isinstance(locked.raw, dict) else {}
+    checkpoint = stored_raw.get(EPISODE_BACKFILL_KEY)
+    remaining = _pending_episode_seasons(checkpoint, media_item.tmdb_id)
+    if not remaining:
+        if not await _acquire_rate_limit(db, provider, "seasons"):
+            return media_dirty
+        try:
+            seasons = await provider.list_seasons(media_item.tmdb_id)
+        except Exception as exc:
+            logger.warning("TMDB season lookup failed for %s: %s", media_item.id, exc)
+            return media_dirty
+        remaining = list(dict.fromkeys(season.season_number for season in seasons))
 
     episodes_dirty = False
-    for season in seasons:
+    pending = []
+    failed_seasons = []
+    for index, season_number in enumerate(remaining):
         if not await _acquire_rate_limit(db, provider, "episodes"):
-            rate_limited = True
+            pending.extend(remaining[index:])
             break
         try:
-            episodes = await provider.list_episodes(media_item.tmdb_id, season.season_number)
+            episodes = await provider.list_episodes(media_item.tmdb_id, season_number)
         except Exception as exc:
             logger.warning(
                 "TMDB episode lookup failed for %s season %s: %s",
                 media_item.id,
-                season.season_number,
+                season_number,
                 exc,
             )
+            failed_seasons.append(season_number)
             continue
         if await _persist_episode_list_for_media_item(
             db,
             media_item,
             "tmdb",
             media_item.tmdb_id,
-            season.season_number,
+            season_number,
             episodes,
         ):
             episodes_dirty = True
 
-    if refreshed and not rate_limited:
+    # A full bucket may only fit a single call, so save the season list itself,
+    # not just an index into a list that would need to be fetched again.
+    pending.extend(failed_seasons)
+    if pending:
+        updated = {"tmdb_id": media_item.tmdb_id, "seasons": pending}
+        if updated != checkpoint:
+            raw = media_item.raw if isinstance(media_item.raw, dict) else {}
+            media_item.raw = {**raw, EPISODE_BACKFILL_KEY: updated}
+            await db.flush()
+    else:
+        if isinstance(media_item.raw, dict) and EPISODE_BACKFILL_KEY in media_item.raw:
+            media_item.raw = {key: value for key, value in media_item.raw.items() if key != EPISODE_BACKFILL_KEY}
         media_item.updated_at = datetime.now(timezone.utc)
         await db.flush()
-    return (refreshed and not rate_limited) or media_dirty or episodes_dirty
+    return not pending or media_dirty or episodes_dirty
+
+
+def episode_backfill_pending(media_item: MediaItem) -> bool:
+    raw = media_item.raw if isinstance(media_item.raw, dict) else {}
+    return bool(media_item.tmdb_id and _pending_episode_seasons(raw.get(EPISODE_BACKFILL_KEY), media_item.tmdb_id))
+
+
+def episode_backfill_pending_clause():
+    return MediaItem.raw[EPISODE_BACKFILL_KEY]["tmdb_id"].as_string() == MediaItem.tmdb_id
+
+
+def _pending_episode_seasons(checkpoint: Any, tmdb_id: str) -> list[int]:
+    if not isinstance(checkpoint, dict) or checkpoint.get("tmdb_id") != tmdb_id:
+        return []
+    seasons = checkpoint.get("seasons")
+    if not isinstance(seasons, list) or not all(type(number) is int and number >= 0 for number in seasons):
+        return []
+    return seasons
 
 
 async def _acquire_rate_limit(
