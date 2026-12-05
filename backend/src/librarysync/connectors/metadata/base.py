@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -82,11 +82,7 @@ class EpisodeSummary:
     still_url: str | None
 
 
-ConfigT = TypeVar("ConfigT")
-SecretsT = TypeVar("SecretsT")
-
-
-class MetadataProvider(ABC, Generic[ConfigT, SecretsT]):
+class MetadataProvider[ConfigT, SecretsT](ABC):
     provider: str
     capabilities = ProviderCapabilities()
     config_schema: type[ConfigT] | None = ProviderConfig
@@ -150,7 +146,7 @@ class MetadataProvider(ABC, Generic[ConfigT, SecretsT]):
         raise NotImplementedError
 
 
-class EpisodeMetadataProvider(MetadataProvider[ConfigT, SecretsT], ABC):
+class EpisodeMetadataProvider[ConfigT, SecretsT](MetadataProvider[ConfigT, SecretsT], ABC):
     @abstractmethod
     async def list_seasons(self, provider_id: str) -> list[SeasonSummary]:
         raise NotImplementedError

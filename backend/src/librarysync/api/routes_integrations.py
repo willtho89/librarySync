@@ -1,7 +1,7 @@
 import json
 import secrets
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -241,7 +241,7 @@ async def _upsert_integration_secret(db: AsyncSession, integration: Integration,
 
 def _set_oauth_state(config: dict[str, object]) -> str:
     state = secrets.token_urlsafe(16)
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    expires_at = datetime.now(UTC) + timedelta(minutes=10)
     config["oauth_state"] = state
     config["oauth_state_expires_at"] = expires_at.isoformat()
     return state
@@ -265,7 +265,7 @@ def _validate_oauth_state(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid OAuth state",
         )
-    if stored_expires and stored_expires < datetime.now(timezone.utc):
+    if stored_expires and stored_expires < datetime.now(UTC):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="OAuth state expired",
@@ -685,7 +685,7 @@ async def trigger_quick_import(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No integrations are ready for import",
         )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     integration.status = "system"
     config = build_quick_import_config(
         integration.config,
@@ -719,7 +719,7 @@ async def trigger_import_all(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No integrations are ready for import",
         )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     integration.status = "system"
     config = build_import_all_config(
         integration.config,

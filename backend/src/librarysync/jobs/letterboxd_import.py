@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -51,7 +51,7 @@ from librarysync.jobs.watchlist_pipeline import (
 LOOKBACK_DAYS = settings.history_lookback_days
 MAX_PAGES = 6
 PER_PAGE = 20
-FULL_HISTORY_START = datetime(1900, 1, 1, tzinfo=timezone.utc)
+FULL_HISTORY_START = datetime(1900, 1, 1, tzinfo=UTC)
 FULL_HISTORY_EMPTY_MONTHS = 3
 IMDB_ID_RE = re.compile(r"(tt\d{3,10})", re.IGNORECASE)
 TMDB_URL_RE = re.compile(r"/(?:movie|film|tv)/(\d+)", re.IGNORECASE)
@@ -303,7 +303,7 @@ async def import_watchlist_source(
     if not secret_data or not has_required_letterboxd_fields(secret_data):
         raise ValueError("Letterboxd credentials are incomplete")
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
     return await _import_watchlist_for_integration(
         db,
@@ -944,10 +944,10 @@ def _parse_datetime(value: Any) -> datetime | None:
         parsed = None
     if parsed:
         if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
+            return parsed.replace(tzinfo=UTC)
         return parsed
     try:
         parsed_date = datetime.fromisoformat(cleaned.split("T")[0])
     except ValueError:
         return None
-    return parsed_date.replace(tzinfo=timezone.utc)
+    return parsed_date.replace(tzinfo=UTC)

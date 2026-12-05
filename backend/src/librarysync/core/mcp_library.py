@@ -4,7 +4,7 @@ import base64
 import hmac
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -126,7 +126,7 @@ async def list_history(db: AsyncSession, user_id: str, credential: str, cursor_k
     items = []
     for row in rows[: args.limit]:
         date = row.watched_at
-        date = date.replace(tzinfo=timezone.utc) if date.tzinfo is None else date.astimezone(timezone.utc)
+        date = date.replace(tzinfo=UTC) if date.tzinfo is None else date.astimezone(UTC)
         item = {
             "id": row.id,
             "title": row.title,
@@ -207,7 +207,7 @@ async def add_approved_watchlist_item(db: AsyncSession, user_id: str, target: Ap
     if media is None or ApprovalTarget.from_media(media) != target:
         return {"status": "target_changed"}
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     item, status = await upsert_resolved_watchlist_item(db, user_id, media, "manual", now=now, create_only=True)
     if status == "created":
         source = await ensure_manual_watchlist_source(db, user_id)

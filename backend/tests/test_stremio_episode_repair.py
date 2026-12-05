@@ -2,7 +2,7 @@
 
 import asyncio
 import importlib.util
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -109,7 +109,7 @@ def test_repair_is_idempotent(database):
     assert _state(engine) == first
 
 
-SEEDED_AT = datetime(2026, 1, 10, 20, 0, tzinfo=timezone.utc)
+SEEDED_AT = datetime(2026, 1, 10, 20, 0, tzinfo=UTC)
 
 
 def _delete_watch(engine, watched_id: str, linked_episode: str, previous_watched_at=SEEDED_AT, deleted_at=None) -> None:
@@ -123,7 +123,7 @@ def _delete_watch(engine, watched_id: str, linked_episode: str, previous_watched
                 user_id="u",
                 episode_item_id=linked_episode,
                 event_type="manual_watched_deleted",
-                occurred_at=deleted_at or datetime.now(timezone.utc),
+                occurred_at=deleted_at or datetime.now(UTC),
                 raw={"watched_id": watched_id, "previous_watched_at": previous_watched_at.isoformat()},
             )
         )
@@ -168,7 +168,7 @@ def test_older_deletion_of_the_episode_does_not_block_the_repair(database):
                 user_id="u",
                 episode_item_id="ep2",
                 event_type="manual_watched_deleted",
-                occurred_at=datetime(2025, 5, 1, tzinfo=timezone.utc),
+                occurred_at=datetime(2025, 5, 1, tzinfo=UTC),
                 raw={"watched_id": "old", "previous_watched_at": "2025-04-30T20:00:00+00:00"},
             )
         )

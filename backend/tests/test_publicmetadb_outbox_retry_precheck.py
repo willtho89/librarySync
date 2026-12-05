@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -53,7 +53,7 @@ def test_publicmetadb_retry_precheck_skips_duplicate_push_watched() -> None:
     sync_mock.assert_awaited_once_with(
         None,
         job.payload,
-        datetime(2026, 1, 10, 19, 0, tzinfo=timezone.utc),
+        datetime(2026, 1, 10, 19, 0, tzinfo=UTC),
     )
 
 

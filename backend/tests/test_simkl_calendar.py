@@ -1,6 +1,6 @@
 import copy
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -39,7 +39,7 @@ def test_parses_actual_v2_shape_and_joins_metadata():
     [airing] = connector.parse_calendar(PAYLOAD, "tv")
     assert airing.show_ids == {"simkl": "3437", "imdb": "tt0118375"}
     assert (airing.season, airing.number, airing.finale_type) == (15, 10, 2)
-    assert airing.aired_at == datetime(2026, 7, 27, 4, tzinfo=timezone.utc)
+    assert airing.aired_at == datetime(2026, 7, 27, 4, tzinfo=UTC)
 
 
 def test_rejects_old_calendar_shape_and_skips_malformed_airings():
@@ -89,7 +89,7 @@ async def _seed(factory):
             )
         )
         await db.commit()
-        db.add(WatchedItem(user_id="u", episode_item_id="last-watched", watched_at=datetime.now(timezone.utc)))
+        db.add(WatchedItem(user_id="u", episode_item_id="last-watched", watched_at=datetime.now(UTC)))
         await db.commit()
 
 
@@ -250,7 +250,7 @@ async def test_scheduled_refresh_runs_once_and_retries_failures(factory, monkeyp
     assert len(calls) == 6
     async with factory() as db:
         scheduled = await db.get(ScheduledJob, job.CALENDAR_JOB)
-        scheduled.next_run_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        scheduled.next_run_at = datetime(2020, 1, 1, tzinfo=UTC)
         await db.commit()
 
     async def fail(*args):
@@ -262,7 +262,7 @@ async def test_scheduled_refresh_runs_once_and_retries_failures(factory, monkeyp
     async with factory() as db:
         scheduled = await db.get(ScheduledJob, job.CALENDAR_JOB)
         assert scheduled.lease_owner is None
-        assert scheduled.next_run_at.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc)
+        assert scheduled.next_run_at.replace(tzinfo=UTC) > datetime.now(UTC)
         assert len(list((await db.scalars(select(EpisodeItem))).all())) == 2
 
 

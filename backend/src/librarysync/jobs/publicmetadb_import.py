@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -561,7 +561,7 @@ def _extract_watched_at(item: dict[str, Any]) -> datetime | None:
         if epoch <= 0:
             continue
         try:
-            return datetime.fromtimestamp(epoch, tz=timezone.utc)
+            return datetime.fromtimestamp(epoch, tz=UTC)
         except (OverflowError, OSError, ValueError):
             continue
     return None
@@ -633,7 +633,7 @@ def _build_entry_key(
 ) -> str:
     if external_id:
         return f"publicmetadb:{external_id}"
-    timestamp = watched_at.astimezone(timezone.utc).isoformat()
+    timestamp = watched_at.astimezone(UTC).isoformat()
     if media_type == "episode":
         return f"publicmetadb:tv:{tmdb_id}:s{season_number or 0}e{episode_number or 0}:{timestamp}"
     return f"publicmetadb:movie:{tmdb_id}:{timestamp}"
@@ -648,7 +648,7 @@ def _build_event_raw(
     return {
         "entry_key": entry_key,
         "external_id": external_id,
-        "watched_at": watched_at.astimezone(timezone.utc).isoformat(),
+        "watched_at": watched_at.astimezone(UTC).isoformat(),
         "item": item,
     }
 

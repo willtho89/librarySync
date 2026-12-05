@@ -12,7 +12,7 @@ caller's pending changes and row locks are left untouched.
 
 import json
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -97,7 +97,7 @@ async def expire_access_token(db: AsyncSession, user_id: str, provider: str) -> 
     data = _decode(secret) if secret is not None else None
     if not data or not data.get("refresh_token"):
         return False
-    data["expires_at"] = datetime(1970, 1, 1, tzinfo=timezone.utc).isoformat()
+    data["expires_at"] = datetime(1970, 1, 1, tzinfo=UTC).isoformat()
     secret.secret_data = encrypt_value(json.dumps(data))
     return True
 

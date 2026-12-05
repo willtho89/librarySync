@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select
@@ -447,7 +447,7 @@ async def backfill_show_episodes(
             episodes_dirty = True
 
     if refreshed and not rate_limited:
-        media_item.updated_at = datetime.now(timezone.utc)
+        media_item.updated_at = datetime.now(UTC)
         await db.flush()
     return (refreshed and not rate_limited) or media_dirty or episodes_dirty
 
@@ -459,7 +459,7 @@ async def _acquire_rate_limit(
 ) -> bool:
     if not user_id:
         return True
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rate_decision = await RATE_LIMITER.try_acquire(db, user_id, provider, now=now)
     if rate_decision and not rate_decision.allowed:
         retry_at = rate_decision.retry_at.isoformat() if rate_decision.retry_at else "unknown"
@@ -545,7 +545,7 @@ async def check_and_update_watchlist(
     restored_from_dropped = False
     if media_item.media_type in {"tv", "anime"} and item.status == "dropped":
         item.status = "added"
-        item.updated_at = watched_at or datetime.now(timezone.utc)
+        item.updated_at = watched_at or datetime.now(UTC)
         await log_watchlist_event(
             db,
             user_id,
@@ -680,7 +680,7 @@ async def refresh_watchlist_from_history(
     if not media_item:
         return
 
-    now_date = datetime.now(timezone.utc).date()
+    now_date = datetime.now(UTC).date()
     if media_item.media_type == "movie":
         watch_result = await db.execute(
             select(WatchedItem.id)
@@ -724,7 +724,7 @@ async def evaluate_show_watchlist_status(
         return
 
     # Find released episodes
-    now_date = datetime.now(timezone.utc).date()
+    now_date = datetime.now(UTC).date()
 
     result = await db.execute(
         select(EpisodeItem).where(
@@ -796,11 +796,11 @@ async def apply_watchlist_status_change(
     normalized_new = normalize_watchlist_status(new_status)
     if normalized_current == normalized_new:
         watchlist_item.status = new_status
-        watchlist_item.updated_at = now or datetime.now(timezone.utc)
+        watchlist_item.updated_at = now or datetime.now(UTC)
         return True
 
     watchlist_item.status = new_status
-    watchlist_item.updated_at = now or datetime.now(timezone.utc)
+    watchlist_item.updated_at = now or datetime.now(UTC)
     await log_watchlist_event(
         db,
         user_id,
@@ -821,7 +821,7 @@ async def mark_watchlist_item_dropped(
     now: datetime | None = None,
 ) -> None:
     previous_status = watchlist_item.status
-    effective_now = now or datetime.now(timezone.utc)
+    effective_now = now or datetime.now(UTC)
     await clear_watchlist_rewatch_request(
         db,
         watchlist_item,
@@ -856,7 +856,7 @@ async def set_watchlist_rewatch_request(
     if watchlist_item.rewatch_requested == enabled:
         return False
 
-    effective_now = now or datetime.now(timezone.utc)
+    effective_now = now or datetime.now(UTC)
     watchlist_item.rewatch_requested = enabled
     watchlist_item.rewatch_requested_at = effective_now if enabled else None
     watchlist_item.updated_at = effective_now
@@ -903,7 +903,7 @@ async def log_watchlist_event(db: AsyncSession, user_id: str, media_item_id: str
         user_id=user_id,
         media_item_id=media_item_id,
         event_type=event_type,
-        occurred_at=datetime.now(timezone.utc),
+        occurred_at=datetime.now(UTC),
         raw=raw,
     )
     db.add(event)
@@ -1091,7 +1091,7 @@ async def upsert_watchlist_item(
     if not normalized_ids:
         return None, "skipped"
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
     media_item = await find_media_item_by_ids(db, media_type, normalized_ids)
     if media_item and media_item.media_type != media_type:

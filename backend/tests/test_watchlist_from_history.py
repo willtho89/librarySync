@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -84,7 +84,7 @@ def _unique_violation(constraint: str = "uq_watchlist_items_user_media") -> Inte
 
 
 def test_ensure_show_watchlist_item_adds_tv_show_from_history() -> None:
-    now = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 18, 10, 0, tzinfo=UTC)
     db = _make_db()
     created_item = SimpleNamespace(id="wl-1")
 
@@ -126,7 +126,7 @@ def test_ensure_show_watchlist_item_skips_non_show_types() -> None:
                 db=SimpleNamespace(),
                 user_id="user-1",
                 media_item=_as_media_item(_make_show("movie")),
-                watched_at=datetime(2026, 7, 18, tzinfo=timezone.utc),
+                watched_at=datetime(2026, 7, 18, tzinfo=UTC),
             )
         )
 
@@ -149,7 +149,7 @@ def test_ensure_show_watchlist_item_returns_existing_without_ids() -> None:
                 db=db,
                 user_id="user-1",
                 media_item=_as_media_item(media_item),
-                watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc),
+                watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=UTC),
             )
         )
 
@@ -174,7 +174,7 @@ def test_ensure_show_watchlist_item_creates_missing_without_ids() -> None:
                 db=db,
                 user_id="user-1",
                 media_item=_as_media_item(media_item),
-                watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc),
+                watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=UTC),
             )
         )
 
@@ -227,7 +227,7 @@ def test_ensure_show_watchlist_item_recovers_from_insert_race() -> None:
                 db=db,
                 user_id="user-1",
                 media_item=_as_media_item(media_item),
-                watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc),
+                watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=UTC),
             )
         )
 
@@ -250,7 +250,7 @@ def test_ensure_show_watchlist_item_reraises_unrelated_integrity_error() -> None
                     db=db,
                     user_id="user-1",
                     media_item=_as_media_item(media_item),
-                    watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc),
+                    watched_at=datetime(2026, 7, 18, 10, 0, tzinfo=UTC),
                 )
             )
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,7 +41,7 @@ class RateLimiter:
         if not config:
             return None
         if now is None:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
         begin_ctx = db.begin_nested() if db.in_transaction() else db.begin()
         async with begin_ctx:
             result = await db.execute(

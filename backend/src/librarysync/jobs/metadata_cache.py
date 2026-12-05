@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -71,7 +71,7 @@ async def run_metadata_cache_refresh(
     _job: ScheduledJob,
     batch_size: int = METADATA_CACHE_BATCH_SIZE,
 ) -> int:
-    cutoff = datetime.now(timezone.utc) - timedelta(days=METADATA_CACHE_LOOKBACK_DAYS)
+    cutoff = datetime.now(UTC) - timedelta(days=METADATA_CACHE_LOOKBACK_DAYS)
     query = (
         select(MetadataLookupCandidate)
         .join(

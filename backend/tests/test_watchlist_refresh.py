@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
@@ -92,7 +92,7 @@ def test_backfill_missing_show_episodes_covers_tv_and_anime() -> None:
 def test_load_rows_episode_queries_treat_anime_like_tv() -> None:
     execute = AsyncMock(return_value=_FakeResult([]))
     db = SimpleNamespace(execute=execute)
-    last_run_at = datetime(2026, 7, 17, 10, 0, tzinfo=timezone.utc)
+    last_run_at = datetime(2026, 7, 17, 10, 0, tzinfo=UTC)
 
     result = asyncio.run(watchlist_refresh._load_watchlist_rows_for_refresh(db, "user-1", last_run_at))
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlparse, urlunparse
 
@@ -388,7 +388,7 @@ async def refresh_external_catalog(
 
     normalized_manifest_url = await normalize_external_manifest_url(catalog.manifest_url)
     max_catalog_items = max_items or settings.external_catalog_max_items
-    fetched_at = datetime.now(timezone.utc)
+    fetched_at = datetime.now(UTC)
 
     async with get_http_client() as client:
         manifest_response = await client.get(normalized_manifest_url)
@@ -471,7 +471,7 @@ async def mark_external_catalog_refresh_failed(
     error: Exception,
 ) -> None:
     catalog.last_refresh_error = str(error)
-    catalog.updated_at = datetime.now(timezone.utc)
+    catalog.updated_at = datetime.now(UTC)
     db.add(catalog)
     await db.flush()
 
@@ -507,7 +507,7 @@ async def _refresh_external_list_catalog(
     items = [item for item in items if item.stremio_type == catalog.source_catalog_type]
     items = _dedupe_external_list_items(items)
 
-    fetched_at = datetime.now(timezone.utc)
+    fetched_at = datetime.now(UTC)
     await db.execute(delete(StremioExternalCatalogItem).where(StremioExternalCatalogItem.catalog_id == catalog.id))
 
     created = 0

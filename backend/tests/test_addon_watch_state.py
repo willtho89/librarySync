@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from importlib import import_module
 from unittest.mock import AsyncMock
 
@@ -110,7 +110,7 @@ async def test_completed_watch_retry_and_pipeline(context):
     assert await db.scalar(select(func.count()).select_from(WatchEvent)) == 1
     watched = await db.scalar(select(WatchedItem))
     assert watched.source == "aiostreams"
-    assert watched.watched_at.replace(tzinfo=timezone.utc).timestamp() == AT
+    assert watched.watched_at.replace(tzinfo=UTC).timestamp() == AT
     job = await db.scalar(select(OutboxJob))
     assert job.target_provider == "internal"
     assert job.job_type == "new_item_added"
@@ -150,7 +150,7 @@ async def test_unplayed_user_isolation_retries_and_changed_version(context, monk
     url = f"{BASE}/watch_state/push/movie/tt0111161.json"
     await client.post(url, json=movie_event())
     media = await db.scalar(select(MediaItem))
-    db.add(WatchedItem(user_id="user-two", media_item_id=media.id, watched_at=datetime.fromtimestamp(AT, timezone.utc)))
+    db.add(WatchedItem(user_id="user-two", media_item_id=media.id, watched_at=datetime.fromtimestamp(AT, UTC)))
     await db.commit()
     before = (await client.get(f"{BASE}/watch_state/pull.json")).json()
     for _ in range(2):
@@ -179,7 +179,7 @@ async def test_pull_full_history_and_version_gate(context):
     following = EpisodeItem(show_media_item_id=series.id, season_number=3, episode_number=8, air_date=date(2020, 1, 2))
     db.add_all([first, following])
     await db.flush()
-    at = datetime.fromtimestamp(AT, timezone.utc)
+    at = datetime.fromtimestamp(AT, UTC)
     db.add_all(
         [
             WatchedItem(user_id="user-one", media_item_id=movie.id, watched_at=at, source="trakt"),

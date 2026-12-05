@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -745,7 +745,7 @@ async def clear_watched_items(
     locked = await lock_watches_for_deletion(db, current_user.id)
     rows = [row for row in rows if row[0].id in locked]
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     events: list[WatchEvent] = []
     watchlist_media_ids: set[str] = set()
     for watched, media_item, _episode_item, show in rows:
@@ -875,7 +875,7 @@ async def update_watched_item(
         event_raw["previous_rating"] = previous_rating
         event_raw["rating"] = watched.rating
 
-    event_time = watched.watched_at if watched_at_updated else datetime.now(timezone.utc)
+    event_time = watched.watched_at if watched_at_updated else datetime.now(UTC)
     event = WatchEvent(
         user_id=current_user.id,
         media_item_id=watched.media_item_id,
@@ -964,7 +964,7 @@ async def delete_watched_item(
         media_item_id=watched.media_item_id,
         episode_item_id=watched.episode_item_id,
         event_type="manual_watched_deleted",
-        occurred_at=datetime.now(timezone.utc),
+        occurred_at=datetime.now(UTC),
         raw=event_raw,
     )
     db.add(event)
@@ -1024,7 +1024,7 @@ async def bulk_delete_watched_items(
     if not rows:
         return {"deleted": 0}
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     events: list[WatchEvent] = []
     delete_ids: list[str] = []
     watchlist_media_ids: set[str] = set()
@@ -1080,9 +1080,9 @@ async def bulk_delete_watched_items(
 
 def _normalize_datetime(value: datetime | None) -> datetime:
     if value is None:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
+        return value.replace(tzinfo=UTC)
     return value
 
 

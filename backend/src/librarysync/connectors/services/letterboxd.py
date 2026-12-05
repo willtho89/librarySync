@@ -3,7 +3,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -55,23 +55,23 @@ def parse_expires_at(value: object) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        return datetime.fromtimestamp(float(value), tz=UTC)
     if isinstance(value, str):
         cleaned = value.strip()
         if not cleaned:
             return None
         if cleaned.isdigit():
             try:
-                return datetime.fromtimestamp(float(cleaned), tz=timezone.utc)
+                return datetime.fromtimestamp(float(cleaned), tz=UTC)
             except ValueError:
                 return None
         try:
             if cleaned.endswith("Z"):
                 cleaned = f"{cleaned[:-1]}+00:00"
             parsed = datetime.fromisoformat(cleaned)
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         except ValueError:
             return None
     return None
@@ -80,7 +80,7 @@ def parse_expires_at(value: object) -> datetime | None:
 def is_token_expired(expires_at: datetime | None, skew_seconds: int = 60) -> bool:
     if expires_at is None:
         return True
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return expires_at <= (now + timedelta(seconds=skew_seconds))
 
 
@@ -92,11 +92,11 @@ def normalize_token_payload(payload: Mapping[str, Any]) -> LetterboxdToken:
     expires_in = payload.get("expires_in")
     expires_at: datetime | None = None
     if isinstance(created_at, (int, float)) and isinstance(expires_in, (int, float)):
-        expires_at = datetime.fromtimestamp(float(created_at) + float(expires_in), tz=timezone.utc)
+        expires_at = datetime.fromtimestamp(float(created_at) + float(expires_in), tz=UTC)
     elif isinstance(expires_in, (int, float)):
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=float(expires_in))
+        expires_at = datetime.now(UTC) + timedelta(seconds=float(expires_in))
     if expires_at is None:
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=DEFAULT_LETTERBOXD_TOKEN_TTL_SECONDS)
+        expires_at = datetime.now(UTC) + timedelta(seconds=DEFAULT_LETTERBOXD_TOKEN_TTL_SECONDS)
     token_type = payload.get("token_type")
     return LetterboxdToken(
         access_token=access_token,
@@ -486,7 +486,7 @@ class LetterboxdClient:
         month: int | None = None,
     ) -> list[dict[str, Any]]:
         if since.tzinfo is None:
-            since = since.replace(tzinfo=timezone.utc)
+            since = since.replace(tzinfo=UTC)
         if not member_id:
             me_payload = await self.fetch_me(access_token=access_token)
             member_id = _extract_member_id(me_payload)
@@ -557,10 +557,10 @@ class LetterboxdClient:
         stop_after_empty_months: int | None = None,
     ) -> list[dict[str, Any]]:
         if since is None and days is not None:
-            since = datetime.now(timezone.utc) - timedelta(days=days)
+            since = datetime.now(UTC) - timedelta(days=days)
         if since is None:
-            since = datetime.now(timezone.utc)
-        now = datetime.now(timezone.utc)
+            since = datetime.now(UTC)
+        now = datetime.now(UTC)
         resolved_member_id = member_id
         if not resolved_member_id:
             me_payload = await self.fetch_me(access_token=access_token)
@@ -1167,7 +1167,7 @@ def _parse_datetime_value(value: Any) -> datetime | None:
         parsed = None
     if parsed:
         if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
+            return parsed.replace(tzinfo=UTC)
         return parsed
     date_value = _parse_date_value(cleaned)
     if not date_value:
@@ -1176,7 +1176,7 @@ def _parse_datetime_value(value: Any) -> datetime | None:
         date_value.year,
         date_value.month,
         date_value.day,
-        tzinfo=timezone.utc,
+        tzinfo=UTC,
     )
 
 

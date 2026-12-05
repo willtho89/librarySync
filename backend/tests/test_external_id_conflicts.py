@@ -6,7 +6,7 @@ Covers the worker outages caused by unguarded ID stamping:
 - scheduled-job error handlers committing on a poisoned session
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,7 +26,7 @@ from librarysync.db.models import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-NOW = datetime(2026, 7, 20, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 7, 20, 12, 0, 0, tzinfo=UTC)
 
 
 async def _make_session():
@@ -296,5 +296,5 @@ async def test_fail_scheduled_job_recovers_from_poisoned_session() -> None:
         persisted = await db.get(ScheduledJob, job_name)
         assert persisted is not None
         assert persisted.lease_until is None
-        assert persisted.next_run_at.replace(tzinfo=timezone.utc) == NOW + timedelta(minutes=10)
+        assert persisted.next_run_at.replace(tzinfo=UTC) == NOW + timedelta(minutes=10)
     await engine.dispose()

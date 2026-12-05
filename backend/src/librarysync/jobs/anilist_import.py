@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -265,7 +265,7 @@ async def _import_entry(
     summary = _extract_anime_summary(entry)
     if not summary:
         return False
-    fallback = now or datetime.now(timezone.utc)
+    fallback = now or datetime.now(UTC)
     watched_at = _select_watched_at(entry) or fallback
     progress = _select_episode_progress(entry)
     if _should_import_episodes(summary.format, progress):
@@ -367,7 +367,7 @@ async def _import_episode_entries(
     existing_entry_keys: set[str] | None = None,
     now: datetime | None = None,
 ) -> bool:
-    fallback = now or datetime.now(timezone.utc)
+    fallback = now or datetime.now(UTC)
     if progress <= 0:
         return False
     media_item = await _get_or_create_media_item(db, summary)
@@ -731,7 +731,7 @@ def _parse_fuzzy_date(value: Any) -> datetime | None:
     if not year or not month or not day:
         return None
     try:
-        return datetime(year, month, day, tzinfo=timezone.utc)
+        return datetime(year, month, day, tzinfo=UTC)
     except ValueError:
         return None
 
@@ -741,7 +741,7 @@ def _parse_timestamp(value: Any) -> datetime | None:
         return None
     if isinstance(value, (int, float)):
         try:
-            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+            return datetime.fromtimestamp(float(value), tz=UTC)
         except (ValueError, OSError):
             return None
     if isinstance(value, str):
@@ -750,14 +750,14 @@ def _parse_timestamp(value: Any) -> datetime | None:
             return None
         if cleaned.isdigit():
             try:
-                return datetime.fromtimestamp(float(cleaned), tz=timezone.utc)
+                return datetime.fromtimestamp(float(cleaned), tz=UTC)
             except (ValueError, OSError):
                 return None
         try:
             if cleaned.endswith("Z"):
                 cleaned = f"{cleaned[:-1]}+00:00"
             parsed = datetime.fromisoformat(cleaned)
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         except ValueError:
             return None
     return None
@@ -834,7 +834,7 @@ def _sort_updated_at(entry: dict[str, Any]) -> datetime:
     updated_at = _parse_timestamp(entry.get("updatedAt"))
     if updated_at:
         return updated_at
-    return datetime.min.replace(tzinfo=timezone.utc)
+    return datetime.min.replace(tzinfo=UTC)
 
 
 def _default_episode_title(episode_number: int) -> str:
