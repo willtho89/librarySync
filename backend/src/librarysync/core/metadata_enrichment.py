@@ -15,6 +15,7 @@ from librarysync.connectors.metadata.base import (
     MetadataProvider,
 )
 from librarysync.core.anime import is_anime
+from librarysync.core.blacklist import normalize_imdb_id
 from librarysync.core.http_client import retry_after_seconds
 from librarysync.core.metadata_providers import MetadataProviderService
 from librarysync.core.rate_limiter import RATE_LIMITER
@@ -281,11 +282,16 @@ async def _lookup_by_title(
     scope = _scope_for_media_item(media_item)
     if scope is None:
         return None
-    queries = _build_lookup_queries(media_item.title, media_item.year)
+    budgeted = outcome is not None and outcome.budgeted
+    # A full bucket may only fit one search. Query the title once and check the
+    # release year locally instead of repeating an empty year-suffixed search.
+    queries = _build_lookup_queries(media_item.title, None if budgeted else media_item.year)
     for provider in (tmdb, tvdb, imdb):
         if not provider or not provider.capabilities.supports_search:
             continue
         if not provider.supports_scope(scope):
+            continue
+        if budgeted and not affordable(provider.provider, "search"):
             continue
         for query in queries:
             if not await _allowed(db, provider, outcome, "search"):
@@ -302,7 +308,7 @@ async def _lookup_by_title(
                 if outcome is not None:
                     outcome.fail(provider, exc)
                 continue
-            candidate = _select_title_candidate(candidates, media_item.title, media_item.year)
+            candidate = _select_title_candidate(candidates, media_item.title, media_item.year, require_year=budgeted)
             if candidate:
                 return candidate
     return None
@@ -321,6 +327,8 @@ def _select_title_candidate(
     candidates: list[MediaCandidate],
     title: str | None,
     year: int | None,
+    *,
+    require_year: bool = False,
 ) -> MediaCandidate | None:
     if not candidates or not title:
         return None
@@ -334,6 +342,8 @@ def _select_title_candidate(
         year_matches = [candidate for candidate in title_matches if candidate.year == year]
         if year_matches:
             return year_matches[0]
+        if require_year:
+            return None
     if title_matches:
         return title_matches[0]
     return None
@@ -594,6 +604,8 @@ async def _fetch_provider_candidate(
     if scope is None:
         return None
     provider_id = getattr(media_item, provider_id_field)
+    if provider.provider == "imdb":
+        provider_id = normalize_imdb_id(provider_id)
     if provider_id:
         if not await _allowed(db, provider, outcome, "details"):
             return None
@@ -622,8 +634,9 @@ async def _fetch_provider_candidate(
 
 
 def _external_ids_for_provider(provider: MetadataProvider, media_item: MediaItem) -> list[str]:
-    if media_item.imdb_id:
-        return [media_item.imdb_id.lower()]
+    imdb_id = normalize_imdb_id(media_item.imdb_id)
+    if imdb_id:
+        return [imdb_id]
     if provider.provider == "tvdb" and media_item.tmdb_id:
         return [media_item.tmdb_id]
     return []

@@ -445,12 +445,14 @@ async def backfill_show_episodes(
         remaining = list(dict.fromkeys(season.season_number for season in seasons))
 
     episodes_dirty = False
+    attempted = False
     pending = []
     failed_seasons = []
     for index, season_number in enumerate(remaining):
         if not await _acquire_rate_limit(db, provider, "episodes"):
             pending.extend(remaining[index:])
             break
+        attempted = True
         try:
             episodes = await provider.list_episodes(media_item.tmdb_id, season_number)
         except Exception as exc:
@@ -480,6 +482,10 @@ async def backfill_show_episodes(
         if updated != checkpoint:
             raw = media_item.raw if isinstance(media_item.raw, dict) else {}
             media_item.raw = {**raw, EPISODE_BACKFILL_KEY: updated}
+            await db.flush()
+        elif attempted:
+            # A failed request still used this show's turn. Let older checkpoints run first next time.
+            media_item.updated_at = datetime.now(timezone.utc)
             await db.flush()
     else:
         if isinstance(media_item.raw, dict) and EPISODE_BACKFILL_KEY in media_item.raw:

@@ -27,6 +27,7 @@ from librarysync.core.metadata_enrichment import (
     enrich_watched_metadata,
     is_watch_state_placeholder,
     needs_metadata_lookup,
+    needs_placeholder_lookup,
     refresh_episode_metadata,
     settle_metadata_lookup,
 )
@@ -405,8 +406,12 @@ async def enqueue_metadata_update_job(
     db: AsyncSession,
     user_id: str,
     media_item_id: str,
+    *,
+    poster_lookup: bool = False,
 ) -> OutboxJob:
     payload: dict[str, object] = {"media_item_id": media_item_id}
+    if poster_lookup:
+        payload["poster_lookup"] = True
     dedupe_key = _build_outbox_dedupe_key(user_id, "internal", "metadata_update", payload)
     # The session does not autoflush, so a job added earlier in this transaction is only in db.new.
     unflushed = next(
@@ -504,7 +509,8 @@ async def process_metadata_update_job(db: AsyncSession, job: OutboxJob) -> None:
             # Another worker holds the title. Try again once it is done.
             raise MetadataLookupThrottled(datetime.now(timezone.utc) + LOCKED_TITLE_RETRY)
         return
-    if not needs_metadata_lookup(media_item):
+    eligible = needs_metadata_lookup if payload.get("poster_lookup") is True else needs_placeholder_lookup
+    if not eligible(media_item):
         return
     require_poster = not is_watch_state_placeholder(media_item)
     outcome = LookupOutcome(budgeted=True)

@@ -100,7 +100,7 @@ async def process_watchlist_candidates(
             media = await db.get(MediaItem, item.media_item_id)
             if media and needs_metadata_lookup(media, now):
                 # Trakt and SIMKL send no artwork.
-                await enqueue_metadata_update_job(db, user_id, media.id)
+                await enqueue_metadata_update_job(db, user_id, media.id, poster_lookup=True)
         if status in {"created", "restored"} and entry_key not in existing_entry_keys:
             imported += 1
             event = WatchEvent(

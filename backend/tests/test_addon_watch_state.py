@@ -12,7 +12,7 @@ from alembic.operations import Operations
 from fastapi import FastAPI
 from librarysync.api import routes_addon_watch_state, routes_admin, routes_stremio_addon, routes_stremio_addon_public
 from librarysync.api.deps import get_current_user, get_db
-from librarysync.connectors.metadata import anilist, tmdb, tvdb
+from librarysync.connectors.metadata import anilist, imdb, tmdb, tvdb
 from librarysync.connectors.metadata.base import MediaCandidate, ProviderContext
 from librarysync.connectors.metadata.tvdb import TvdbConfig, TvdbMetadataProvider, TvdbSecrets
 from librarysync.core import (
@@ -897,6 +897,31 @@ async def test_episode_refresh_resumes_across_budget_windows(context, monkeypatc
     assert await db.scalar(select(RateLimitBucket.user_id)) == "user-one"
 
 
+@pytest.mark.asyncio
+async def test_episode_backfill_resumes_before_a_lower_id_consumes_the_budget(context, monkeypatch):
+    _, db, _ = context
+    show = MediaItem(id="z-show", media_type="tv", title="Fictional Series", tmdb_id="1396", poster_url=POSTER)
+    bucket = tmdb_bucket(2.0)
+    db.add_all([show, bucket])
+    await db.commit()
+    tmdb_limited_to(monkeypatch, 2.0)
+    sent = scripted_http(monkeypatch, tmdb, [SEASONS] * 2 + [EPISODES] * 2)
+    await watchlist.backfill_show_episodes(db, "user-one", show, provider_override=real_tmdb())
+    await db.commit()
+
+    earlier = MediaItem(id="a-film", media_type="movie", title="Fictional Film", tmdb_id="11")
+    db.add(earlier)
+    await db.flush()
+    db.add(WatchlistItem(user_id="user-one", media_item_id=earlier.id, type="movie", source="trakt"))
+    await db.commit()
+    bucket.tokens = 2.0
+    bucket.last_refill_at = datetime.now(timezone.utc)
+    await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
+
+    assert await db.scalar(select(EpisodeItem.season_number).where(EpisodeItem.show_media_item_id == show.id)) == 1
+    assert [request.url.path for request in sent[2:]] == ["/3/tv/1396/season/1"] * 2
+
+
 def test_long_retry_after_is_honoured_up_to_a_day():
     assert process_outbox._throttle_delay(7200) == timedelta(hours=2)
     assert process_outbox._throttle_delay(None) == timedelta(seconds=60)
@@ -1091,6 +1116,8 @@ async def test_each_user_gets_a_lookup_and_a_resolved_title_needs_no_second(cont
     enrich = AsyncMock(side_effect=resolve)
     monkeypatch.setattr(watch_pipeline, "enrich_watched_metadata", enrich)
     await watch_pipeline.process_metadata_update_job(db, first)
+    await db.commit()
+    db.expunge(media)
     await watch_pipeline.process_metadata_update_job(db, second)
     assert enrich.await_args.args[1] == "user-one"
     enrich.assert_awaited_once()
@@ -1339,7 +1366,7 @@ async def test_watchlist_import_queues_one_lookup_for_titles_without_poster(cont
     jobs = await import_watchlist(db, importer, entry, provider)
     media = await db.scalar(select(MediaItem))
     assert (media.title, media.poster_url) == ("Monsters, Inc.", None)
-    assert [job.payload for job in jobs] == [{"media_item_id": media.id}]
+    assert [job.payload for job in jobs] == [{"media_item_id": media.id, "poster_lookup": True}]
     assert len(await import_watchlist(db, importer, entry, provider)) == 1
 
 
@@ -1470,6 +1497,87 @@ async def test_backfill_poster_lookup_with_no_applicable_id_does_not_record_an_a
     provider.search.assert_not_awaited()
     assert media.metadata_refreshed_at is None
     assert metadata_enrichment.LOOKUP_MISS_KEY not in (media.raw or {})
+
+
+@pytest.mark.asyncio
+async def test_irrelevant_external_id_never_becomes_a_poster_miss(context, monkeypatch):
+    _, db, _ = context
+    media = MediaItem(media_type="movie", title="Fictional Film", imdb_id="tmdb:11")
+    db.add(media)
+    await db.flush()
+    sent = scripted_http(monkeypatch, imdb, [(200, {"d": []})])
+    provider = imdb.ImdbMetadataProvider(imdb.ImdbConfig(), None, ProviderContext(user_id="user-one"))
+    outcome = metadata_enrichment.LookupOutcome(budgeted=True)
+    await enrich_watched_metadata(
+        db, "user-one", media, None, provider_overrides={"imdb": provider}, use_overrides_only=True, outcome=outcome
+    )
+
+    assert sent == []
+    assert outcome.requests == 0
+    assert metadata_enrichment.settle_metadata_lookup(media, outcome, datetime.now(timezone.utc)) == "not_attempted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result_year", [2026, 1990])
+async def test_budgeted_poster_search_fits_one_call_and_checks_the_year(context, monkeypatch, result_year):
+    _, db, _ = context
+    media = MediaItem(media_type="movie", title="Fictional Film", year=2026)
+    bucket = tmdb_bucket(2.0)
+    db.add_all([media, bucket])
+    await db.commit()
+    tmdb_limited_to(monkeypatch, 2.0)
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.params.get("query"))
+        results = []
+        if sent[-1] == "Fictional Film":
+            results = [
+                {"id": 11, "title": "Fictional Film", "release_date": f"{result_year}-01-01", "poster_path": "/11.jpg"}
+            ]
+        return httpx.Response(200, json={"results": results})
+
+    def client(**kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(tmdb, "get_http_client", client)
+    outcome = metadata_enrichment.LookupOutcome(budgeted=True)
+    await enrich_watched_metadata(
+        db, "user-one", media, None, provider_overrides={"tmdb": real_tmdb()}, use_overrides_only=True, outcome=outcome
+    )
+
+    assert 1 <= len(sent) <= 2
+    assert set(sent) == {"Fictional Film"}
+    assert (media.tmdb_id, bool(media.poster_url)) == (("11", True) if result_year == 2026 else (None, False))
+
+
+@pytest.mark.asyncio
+async def test_unaffordable_title_search_does_not_block_another_provider(context, monkeypatch):
+    _, db, _ = context
+    media = MediaItem(media_type="movie", title="Fictional Film", year=2026)
+    db.add(media)
+    await db.flush()
+    tmdb_limited_to(monkeypatch, 1.0)
+    t = real_tmdb()
+    t.search = AsyncMock()
+    other = real_tvdb(language=None)
+    search = AsyncMock(
+        return_value=[tvdb_candidate(None).model_copy(update={"title": media.title, "year": media.year})]
+    )
+    monkeypatch.setattr(other, "search", search)
+    monkeypatch.setattr(other, "get_details", AsyncMock(return_value=None))
+    await enrich_watched_metadata(
+        db,
+        "user-one",
+        media,
+        None,
+        provider_overrides={"tmdb": t, "tvdb": other},
+        use_overrides_only=True,
+        outcome=metadata_enrichment.LookupOutcome(budgeted=True),
+    )
+    t.search.assert_not_awaited()
+    search.assert_awaited_once_with("Fictional Film", "movie")
+    assert media.poster_url == "https://artworks.thetvdb.com/another.jpg"
 
 
 @pytest.mark.asyncio

@@ -164,7 +164,10 @@ async def test_backfill_and_another_accounts_poster_job_do_not_duplicate_request
     now = datetime.now(timezone.utc)
     async with factory() as backfill, factory() as outbox:
         job = OutboxJob(
-            user_id="u", target_provider="internal", job_type="metadata_update", payload={"media_item_id": media_id}
+            user_id="u",
+            target_provider="internal",
+            job_type="metadata_update",
+            payload={"media_item_id": media_id, "poster_lookup": True},
         )
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(
