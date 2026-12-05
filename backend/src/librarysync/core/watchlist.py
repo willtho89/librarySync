@@ -437,11 +437,17 @@ async def backfill_show_episodes(
     stored_raw = locked.raw if isinstance(locked.raw, dict) else {}
     checkpoint = stored_raw.get(EPISODE_BACKFILL_KEY)
     remaining = _pending_episode_seasons(checkpoint, media_item.tmdb_id)
-    now = datetime.now(timezone.utc)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    season_retries: dict[str, str] = {}
     if remaining and isinstance(checkpoint, dict):
         retry_at = checkpoint.get("retry_at")
-        if isinstance(retry_at, str) and retry_at > now.isoformat():
+        if isinstance(retry_at, str) and retry_at > now_iso:
             return media_dirty
+        retries = checkpoint.get("season_retry_at")
+        if isinstance(retries, dict):
+            season_retries = {
+                key: value for key, value in retries.items() if isinstance(value, str) and value > now_iso
+            }
     if not remaining:
         if not await _acquire_rate_limit(db, provider, "seasons"):
             return media_dirty
@@ -453,10 +459,13 @@ async def backfill_show_episodes(
         remaining = list(dict.fromkeys(season.season_number for season in seasons))
 
     episodes_dirty = False
-    retry_delay = None
+    throttled_until = None
     pending = []
-    failed_seasons = []
     for index, season_number in enumerate(remaining):
+        season_key = str(season_number)
+        if season_key in season_retries:
+            pending.append(season_number)
+            continue
         if not await _acquire_rate_limit(db, provider, "episodes"):
             pending.extend(remaining[index:])
             break
@@ -472,11 +481,13 @@ async def backfill_show_episodes(
                 season_number,
                 exc,
             )
-            failed_seasons.append(season_number)
+            pending.append(season_number)
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
-                retry_delay = timedelta(seconds=retry_after_seconds(exc.response) or 60)
+                delay = timedelta(seconds=retry_after_seconds(exc.response) or 60)
+                throttled_until = (datetime.now(timezone.utc) + delay).isoformat()
                 pending.extend(remaining[index + 1 :])
                 break
+            season_retries[season_key] = (datetime.now(timezone.utc) + EPISODE_BACKFILL_FAILURE_DELAY).isoformat()
             continue
         if await _persist_episode_list_for_media_item(
             db,
@@ -490,15 +501,16 @@ async def backfill_show_episodes(
 
     # A full bucket may only fit a single call, so save the season list itself,
     # not just an index into a list that would need to be fetched again.
-    if failed_seasons and not pending and retry_delay is None:
-        # All remaining work has been tried. Give regular backfill a turn if the
-        # provider repeatedly fails on these seasons.
-        retry_delay = EPISODE_BACKFILL_FAILURE_DELAY
-    pending.extend(failed_seasons)
     if pending:
         updated: dict[str, Any] = {"tmdb_id": media_item.tmdb_id, "seasons": pending}
-        if retry_delay is not None:
-            updated["retry_at"] = (datetime.now(timezone.utc) + retry_delay).isoformat()
+        if season_retries:
+            updated["season_retry_at"] = season_retries
+        # Remember each failure across windows, so failed seasons don't take
+        # turns using up the budget before fresh work can run.
+        all_deferred = all(str(number) in season_retries for number in pending)
+        next_due = min(season_retries[str(number)] for number in pending) if all_deferred else ""
+        if throttled_until or next_due:
+            updated["retry_at"] = max(throttled_until or "", next_due)
         if updated != checkpoint:
             raw = media_item.raw if isinstance(media_item.raw, dict) else {}
             media_item.raw = {**raw, EPISODE_BACKFILL_KEY: updated}

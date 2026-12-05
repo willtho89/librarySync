@@ -923,8 +923,8 @@ async def test_episode_backfill_resumes_before_a_lower_id_consumes_the_budget(co
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [404, 429, 503])
-async def test_an_unavailable_final_season_does_not_monopolize_the_next_window(context, monkeypatch, status):
+@pytest.mark.parametrize("status,seasons", [(404, [9]), (429, [9]), (503, [9]), (503, [8, 9])])
+async def test_unavailable_seasons_do_not_monopolize_later_windows(context, monkeypatch, status, seasons):
     _, db, _ = context
     tmdb_limited_to(monkeypatch, 2.0)
     bucket = tmdb_bucket(2.0)
@@ -933,7 +933,7 @@ async def test_an_unavailable_final_season_does_not_monopolize_the_next_window(c
         media_type="tv",
         title="Fictional Series",
         tmdb_id="1396",
-        raw={watchlist.EPISODE_BACKFILL_KEY: {"tmdb_id": "1396", "seasons": [9]}},
+        raw={watchlist.EPISODE_BACKFILL_KEY: {"tmdb_id": "1396", "seasons": seasons}},
     )
     film = MediaItem(id="a-film", media_type="movie", title="Fictional Film", tmdb_id="11")
     db.add_all([bucket, show, film])
@@ -944,7 +944,7 @@ async def test_an_unavailable_final_season_does_not_monopolize_the_next_window(c
 
     def handle(request):
         sent.append(request.url.path)
-        if request.url.path == "/3/tv/1396/season/9":
+        if request.url.path.startswith("/3/tv/1396/season/"):
             return httpx.Response(status, json={}, headers={"Retry-After": "120"} if status == 429 else {})
         return httpx.Response(200, json={"id": 11, "title": "Fictional Film", "poster_path": "/11.jpg"})
 
@@ -952,12 +952,12 @@ async def test_an_unavailable_final_season_does_not_monopolize_the_next_window(c
         return httpx.AsyncClient(transport=httpx.MockTransport(handle), **kwargs)
 
     monkeypatch.setattr(tmdb, "get_http_client", client)
-    for _ in range(2):
+    for _ in range(len(seasons) + 1):
         bucket.tokens = 2.0
         bucket.last_refill_at = datetime.now(timezone.utc)
         await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
 
-    assert sent == ["/3/tv/1396/season/9", "/3/movie/11"]
+    assert sent == [*(f"/3/tv/1396/season/{season}" for season in seasons), "/3/movie/11"]
     assert film.poster_url and film.poster_url.endswith("/11.jpg")
     assert watchlist.episode_backfill_pending(show) == (status != 404)
 
