@@ -1,8 +1,9 @@
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 from sqlalchemy import and_, case, func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +11,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from librarysync.connectors.metadata.base import EpisodeMetadataProvider
 from librarysync.core.catalog_ordering import build_show_progress_subquery
+from librarysync.core.http_client import retry_after_seconds
 from librarysync.core.metadata_enrichment import affordable, request_cost
 from librarysync.core.metadata_providers import MetadataProviderService
 from librarysync.core.rate_limiter import RATE_LIMITER
@@ -25,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 WATCHLIST_IMPORT_KEY = "watchlist_import"
 EPISODE_BACKFILL_KEY = "tmdb_episode_backfill"
+EPISODE_BACKFILL_FAILURE_DELAY = timedelta(days=1)
 LEGACY_WATCHLIST_STATUS_MAP = {
     "active": "added",
     "waiting": "watched",
@@ -434,6 +437,11 @@ async def backfill_show_episodes(
     stored_raw = locked.raw if isinstance(locked.raw, dict) else {}
     checkpoint = stored_raw.get(EPISODE_BACKFILL_KEY)
     remaining = _pending_episode_seasons(checkpoint, media_item.tmdb_id)
+    now = datetime.now(timezone.utc)
+    if remaining and isinstance(checkpoint, dict):
+        retry_at = checkpoint.get("retry_at")
+        if isinstance(retry_at, str) and retry_at > now.isoformat():
+            return media_dirty
     if not remaining:
         if not await _acquire_rate_limit(db, provider, "seasons"):
             return media_dirty
@@ -445,17 +453,19 @@ async def backfill_show_episodes(
         remaining = list(dict.fromkeys(season.season_number for season in seasons))
 
     episodes_dirty = False
-    attempted = False
+    retry_delay = None
     pending = []
     failed_seasons = []
     for index, season_number in enumerate(remaining):
         if not await _acquire_rate_limit(db, provider, "episodes"):
             pending.extend(remaining[index:])
             break
-        attempted = True
         try:
             episodes = await provider.list_episodes(media_item.tmdb_id, season_number)
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
+                # The season is no longer present. The next normal refresh can rediscover it if it returns.
+                continue
             logger.warning(
                 "TMDB episode lookup failed for %s season %s: %s",
                 media_item.id,
@@ -463,6 +473,10 @@ async def backfill_show_episodes(
                 exc,
             )
             failed_seasons.append(season_number)
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                retry_delay = timedelta(seconds=retry_after_seconds(exc.response) or 60)
+                pending.extend(remaining[index + 1 :])
+                break
             continue
         if await _persist_episode_list_for_media_item(
             db,
@@ -476,17 +490,20 @@ async def backfill_show_episodes(
 
     # A full bucket may only fit a single call, so save the season list itself,
     # not just an index into a list that would need to be fetched again.
+    if failed_seasons and not pending and retry_delay is None:
+        # All remaining work has been tried. Give regular backfill a turn if the
+        # provider repeatedly fails on these seasons.
+        retry_delay = EPISODE_BACKFILL_FAILURE_DELAY
     pending.extend(failed_seasons)
     if pending:
-        updated = {"tmdb_id": media_item.tmdb_id, "seasons": pending}
+        updated: dict[str, Any] = {"tmdb_id": media_item.tmdb_id, "seasons": pending}
+        if retry_delay is not None:
+            updated["retry_at"] = (datetime.now(timezone.utc) + retry_delay).isoformat()
         if updated != checkpoint:
             raw = media_item.raw if isinstance(media_item.raw, dict) else {}
             media_item.raw = {**raw, EPISODE_BACKFILL_KEY: updated}
             await db.flush()
-        elif attempted:
-            # A failed request still used this show's turn. Let older checkpoints run first next time.
-            media_item.updated_at = datetime.now(timezone.utc)
-            await db.flush()
+
     else:
         if isinstance(media_item.raw, dict) and EPISODE_BACKFILL_KEY in media_item.raw:
             media_item.raw = {key: value for key, value in media_item.raw.items() if key != EPISODE_BACKFILL_KEY}
@@ -500,8 +517,13 @@ def episode_backfill_pending(media_item: MediaItem) -> bool:
     return bool(media_item.tmdb_id and _pending_episode_seasons(raw.get(EPISODE_BACKFILL_KEY), media_item.tmdb_id))
 
 
-def episode_backfill_pending_clause():
-    return MediaItem.raw[EPISODE_BACKFILL_KEY]["tmdb_id"].as_string() == MediaItem.tmdb_id
+def episode_backfill_due_clause(now: datetime):
+    checkpoint = MediaItem.raw[EPISODE_BACKFILL_KEY]
+    retry_at = checkpoint["retry_at"].as_string()
+    return and_(
+        checkpoint["tmdb_id"].as_string() == MediaItem.tmdb_id,
+        or_(retry_at.is_(None), retry_at <= now.isoformat()),
+    )
 
 
 def _pending_episode_seasons(checkpoint: Any, tmdb_id: str) -> list[int]:

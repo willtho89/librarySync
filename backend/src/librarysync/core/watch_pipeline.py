@@ -25,7 +25,6 @@ from librarysync.core.metadata_enrichment import (
     MetadataLookupFailed,
     MetadataLookupThrottled,
     enrich_watched_metadata,
-    is_watch_state_placeholder,
     needs_metadata_lookup,
     needs_placeholder_lookup,
     refresh_episode_metadata,
@@ -114,7 +113,9 @@ def _build_outbox_dedupe_key(
     if job_type == "metadata_update":
         media_item_id = payload.get("media_item_id")
         if media_item_id:
-            return f"{user_id}:{provider}:{job_type}:{media_item_id}"
+            # A ready/running title lookup cannot stand in for a poster request.
+            suffix = ":poster" if payload.get("poster_lookup") is True else ""
+            return f"{user_id}:{provider}:{job_type}:{media_item_id}{suffix}"
     return None
 
 
@@ -509,10 +510,11 @@ async def process_metadata_update_job(db: AsyncSession, job: OutboxJob) -> None:
             # Another worker holds the title. Try again once it is done.
             raise MetadataLookupThrottled(datetime.now(timezone.utc) + LOCKED_TITLE_RETRY)
         return
-    eligible = needs_metadata_lookup if payload.get("poster_lookup") is True else needs_placeholder_lookup
+    require_poster = payload.get("poster_lookup") is True
+    eligible = needs_metadata_lookup if require_poster else needs_placeholder_lookup
     if not eligible(media_item):
         return
-    require_poster = not is_watch_state_placeholder(media_item)
+
     outcome = LookupOutcome(budgeted=True)
     await enrich_watched_metadata(db, job.user_id, media_item, None, outcome=outcome)
     result = settle_metadata_lookup(media_item, outcome, datetime.now(timezone.utc), require_poster=require_poster)

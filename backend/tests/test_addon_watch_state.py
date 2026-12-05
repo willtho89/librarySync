@@ -922,6 +922,46 @@ async def test_episode_backfill_resumes_before_a_lower_id_consumes_the_budget(co
     assert [request.url.path for request in sent[2:]] == ["/3/tv/1396/season/1"] * 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 429, 503])
+async def test_an_unavailable_final_season_does_not_monopolize_the_next_window(context, monkeypatch, status):
+    _, db, _ = context
+    tmdb_limited_to(monkeypatch, 2.0)
+    bucket = tmdb_bucket(2.0)
+    show = MediaItem(
+        id="z-show",
+        media_type="tv",
+        title="Fictional Series",
+        tmdb_id="1396",
+        raw={watchlist.EPISODE_BACKFILL_KEY: {"tmdb_id": "1396", "seasons": [9]}},
+    )
+    film = MediaItem(id="a-film", media_type="movie", title="Fictional Film", tmdb_id="11")
+    db.add_all([bucket, show, film])
+    await db.flush()
+    db.add(WatchlistItem(user_id="user-one", media_item_id=film.id, type="movie", source="trakt"))
+    await db.commit()
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.path)
+        if request.url.path == "/3/tv/1396/season/9":
+            return httpx.Response(status, json={}, headers={"Retry-After": "120"} if status == 429 else {})
+        return httpx.Response(200, json={"id": 11, "title": "Fictional Film", "poster_path": "/11.jpg"})
+
+    def client(**kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(tmdb, "get_http_client", client)
+    for _ in range(2):
+        bucket.tokens = 2.0
+        bucket.last_refill_at = datetime.now(timezone.utc)
+        await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
+
+    assert sent == ["/3/tv/1396/season/9", "/3/movie/11"]
+    assert film.poster_url and film.poster_url.endswith("/11.jpg")
+    assert watchlist.episode_backfill_pending(show) == (status != 404)
+
+
 def test_long_retry_after_is_honoured_up_to_a_day():
     assert process_outbox._throttle_delay(7200) == timedelta(hours=2)
     assert process_outbox._throttle_delay(None) == timedelta(seconds=60)
@@ -1378,6 +1418,59 @@ async def test_watchlist_import_skips_titles_with_poster(context, importer, entr
 
 
 @pytest.mark.asyncio
+@IMPORTS
+async def test_import_poster_intent_survives_a_queued_placeholder_lookup(context, importer, entry, provider):
+    _, db, _ = context
+    media = placeholder("tt0198781", "585")
+    db.add(media)
+    await db.flush()
+    first = await watch_pipeline.enqueue_metadata_update_job(db, "user-one", media.id)
+    await db.commit()
+
+    jobs = await import_watchlist(db, importer, entry, provider)
+
+    queued_poster = [job for job in jobs if job.payload.get("poster_lookup") is True]
+    assert len(queued_poster) == 1
+    assert queued_poster[0].payload["media_item_id"] == first.payload["media_item_id"] == media.id
+
+
+@pytest.mark.asyncio
+@IMPORTS
+async def test_import_poster_job_retries_when_only_the_title_resolves(context, monkeypatch, importer, entry, provider):
+    _, db, _ = context
+    media = placeholder("tt0198781", "585")
+    bucket = tmdb_bucket(150.0)
+    db.add_all([media, bucket])
+    await db.commit()
+    [job] = await import_watchlist(db, importer, entry, provider)
+    tmdb_lookup = tmdb_provider()
+    tmdb_lookup.get_details.return_value = MediaCandidate(
+        provider="tmdb",
+        provider_id="585",
+        media_type="movie",
+        title="Fictional Film",
+        year=2001,
+        poster_url=None,
+        imdb_id="tt0198781",
+    )
+    imdb_lookup = AsyncMock()
+    imdb_lookup.provider = "imdb"
+    imdb_lookup.get_details.side_effect = status_error(429, {"Retry-After": "120"})
+
+    async def load_provider(self, name):
+        return {"tmdb": tmdb_lookup, "imdb": imdb_lookup}.get(name)
+
+    monkeypatch.setattr(metadata_providers.MetadataProviderService, "load_provider", load_provider)
+    await process_outbox._process_job(db, job)
+
+    assert media.title == "Fictional Film"
+    assert media.poster_url is None
+    assert media.metadata_refreshed_at is None
+    assert (job.status, job.attempts) == ("failed_retryable", 0)
+    assert metadata_enrichment.LOOKUP_MISS_KEY not in (media.raw or {})
+
+
+@pytest.mark.asyncio
 async def test_other_watchlist_imports_do_not_enqueue_poster_jobs(context):
     _, db, _ = context
     assert await import_watchlist(db, trakt_import, TRAKT_ENTRY, "letterboxd") == []
@@ -1457,6 +1550,33 @@ async def add_posterless_watchlist_titles(db, count):
         await db.flush()
         db.add(WatchlistItem(user_id="user-one", media_item_id=media.id, type="movie", source="trakt"))
     await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_backfill_distinguishes_a_repaired_title_from_acquired_artwork(context, monkeypatch):
+    _, db, _ = context
+    media = placeholder("tt0000001", "11")
+    db.add(media)
+    await db.flush()
+    db.add(WatchlistItem(user_id="user-one", media_item_id=media.id, type="movie", source="trakt"))
+    await db.commit()
+    provider = tmdb_provider()
+    provider.get_details.return_value = MediaCandidate(
+        provider="tmdb",
+        provider_id="11",
+        media_type="movie",
+        title="Fictional Film",
+        year=2026,
+        poster_url=None,
+        imdb_id=None,
+    )
+
+    await run_backfill(db, monkeypatch, provider)
+
+    assert media.title == "Fictional Film"
+    assert media.poster_url is None
+    assert media.metadata_refreshed_at is None
+    assert metadata_enrichment.LOOKUP_MISS_KEY in media.raw
 
 
 @pytest.mark.asyncio

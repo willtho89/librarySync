@@ -26,8 +26,8 @@ from librarysync.core.watch_pipeline import ACTIVE_OUTBOX_STATUSES
 from librarysync.core.watchlist import (
     WATCHLIST_TERMINAL_STATUSES,
     backfill_show_episodes,
+    episode_backfill_due_clause,
     episode_backfill_pending,
-    episode_backfill_pending_clause,
 )
 from librarysync.db.models import (
     EpisodeItem,
@@ -209,16 +209,12 @@ async def _backfill_media_items(
                 # Gone, or another worker holds it. A later run takes it up.
                 continue
             placeholder = is_watch_state_placeholder(media_item)
-            poster_lookup = (
-                not placeholder
-                and not media_item.poster_url
-                and bool(
-                    await db.scalar(
-                        select(
-                            exists().where(
-                                WatchlistItem.media_item_id == media_item.id,
-                                WatchlistItem.status.not_in(WATCHLIST_TERMINAL_STATUSES),
-                            )
+            poster_lookup = not media_item.poster_url and bool(
+                await db.scalar(
+                    select(
+                        exists().where(
+                            WatchlistItem.media_item_id == media_item.id,
+                            WatchlistItem.status.not_in(WATCHLIST_TERMINAL_STATUSES),
                         )
                     )
                 )
@@ -311,7 +307,7 @@ async def _resume_episode_backfills(
     while True:
         stmt = (
             select(MediaItem.id, MediaItem.updated_at)
-            .where(episode_backfill_pending_clause(), MediaItem.updated_at < now)
+            .where(episode_backfill_due_clause(now), MediaItem.updated_at < now)
             .order_by(MediaItem.updated_at, MediaItem.id)
             .limit(batch_size)
         )
