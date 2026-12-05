@@ -4,7 +4,7 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar
 
 from sqlalchemy import func, select
@@ -19,7 +19,16 @@ from librarysync.connectors.services.stremio import has_required_stremio_fields
 from librarysync.connectors.services.trakt import has_required_trakt_fields
 from librarysync.core.anime import is_anime
 from librarysync.core.integrations import load_integration_with_secrets
-from librarysync.core.metadata_enrichment import enrich_watched_metadata, refresh_episode_metadata
+from librarysync.core.metadata_enrichment import (
+    LookupOutcome,
+    MetadataLookupDenied,
+    MetadataLookupFailed,
+    MetadataLookupThrottled,
+    enrich_watched_metadata,
+    needs_placeholder_lookup,
+    refresh_episode_metadata,
+    settle_placeholder_lookup,
+)
 from librarysync.core.publicmetadb import is_publicmetadb_sync_enabled
 from librarysync.core.watchlist import (
     backfill_show_episodes,
@@ -46,6 +55,7 @@ SUCCESS_STATUSES = {
     "synced_from_publicmetadb",
 }
 ACTIVE_OUTBOX_STATUSES = {"pending", "failed_retryable", "in_progress"}
+LOCKED_TITLE_RETRY = timedelta(seconds=60)
 
 
 def is_synced_status(status: str | None) -> bool:
@@ -96,6 +106,10 @@ def _build_outbox_dedupe_key(
     if watchlist_item_id:
         return f"{user_id}:{provider}:{job_type}:{watchlist_item_id}"
     if job_type == "watchlist_update":
+        media_item_id = payload.get("media_item_id")
+        if media_item_id:
+            return f"{user_id}:{provider}:{job_type}:{media_item_id}"
+    if job_type == "metadata_update":
         media_item_id = payload.get("media_item_id")
         if media_item_id:
             return f"{user_id}:{provider}:{job_type}:{media_item_id}"
@@ -386,6 +400,39 @@ async def enqueue_watchlist_update_job(
     )
 
 
+async def enqueue_metadata_update_job(
+    db: AsyncSession,
+    user_id: str,
+    media_item_id: str,
+) -> OutboxJob:
+    payload: dict[str, object] = {"media_item_id": media_item_id}
+    dedupe_key = _build_outbox_dedupe_key(user_id, "internal", "metadata_update", payload)
+    # The session does not autoflush, so a job added earlier in this transaction is only in db.new.
+    unflushed = next(
+        (job for job in db.new if isinstance(job, OutboxJob) and job.dedupe_key == dedupe_key),
+        None,
+    )
+    if unflushed:
+        return unflushed
+    existing = await db.scalar(
+        select(OutboxJob).where(
+            OutboxJob.dedupe_key == dedupe_key,
+            OutboxJob.status.in_(ACTIVE_OUTBOX_STATUSES),
+        )
+    )
+    if existing:
+        # Requeueing would reset the backoff of a throttled or failing lookup.
+        return existing
+    return await enqueue_outbox_job(
+        db,
+        user_id=user_id,
+        target_provider="internal",
+        job_type="metadata_update",
+        payload=payload,
+        status="pending",
+    )
+
+
 async def process_new_item_job(db: AsyncSession, job: OutboxJob) -> None:
     payload = job.payload or {}
     watched_id = payload.get("watched_item_id")
@@ -437,6 +484,36 @@ async def process_watchlist_update_job(db: AsyncSession, job: OutboxJob) -> None
     if not media_item_id:
         raise ValueError("watchlist_update requires media_item_id")
     await refresh_watchlist_from_history(db, job.user_id, str(media_item_id))
+
+
+async def process_metadata_update_job(db: AsyncSession, job: OutboxJob) -> None:
+    payload = job.payload or {}
+    media_item_id = payload.get("media_item_id")
+    if not media_item_id:
+        raise ValueError("metadata_update requires media_item_id")
+    # The row lock keeps two lookups off one title, and populate_existing rereads a row the session already holds.
+    media_item = await db.get(
+        MediaItem,
+        str(media_item_id),
+        with_for_update={"skip_locked": True},
+        populate_existing=True,
+    )
+    if media_item is None:
+        if await db.scalar(select(MediaItem.id).where(MediaItem.id == str(media_item_id))):
+            # Another worker holds the title. Try again once it is done.
+            raise MetadataLookupThrottled(datetime.now(timezone.utc) + LOCKED_TITLE_RETRY)
+        return
+    if not needs_placeholder_lookup(media_item):
+        return
+    outcome = LookupOutcome(budgeted=True)
+    await enrich_watched_metadata(db, job.user_id, media_item, None, outcome=outcome)
+    result = settle_placeholder_lookup(media_item, outcome, datetime.now(timezone.utc))
+    if result == "throttled" and outcome.retry_at is not None:
+        raise MetadataLookupThrottled(outcome.retry_at)
+    if result == "failed":
+        raise MetadataLookupFailed("; ".join(outcome.failed))
+    if result == "denied":
+        raise MetadataLookupDenied("; ".join(outcome.denied))
 
 
 async def _sync_to_integrations(
