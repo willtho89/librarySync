@@ -1,6 +1,6 @@
 """Watch State v2 contract tests, written before the implementation."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from librarysync.db.models import EpisodeItem, MediaItem, WatchedItem, WatchlistItem
@@ -111,7 +111,7 @@ async def test_external_history_edits_invalidate_cached_snapshot(context):
     media = MediaItem(media_type="movie", title="Imported", imdb_id="tt9999999")
     db.add(media)
     await db.flush()
-    watched = WatchedItem(user_id="user-one", media_item_id=media.id, watched_at=datetime.now(timezone.utc))
+    watched = WatchedItem(user_id="user-one", media_item_id=media.id, watched_at=datetime.now(UTC))
     db.add(watched)
     await db.commit()
     after = await pull(client, since=before["version"])
@@ -388,7 +388,7 @@ async def test_clear_prevents_delayed_provider_import_from_restoring_history(con
 
     candidate = ImportCandidate(
         "external-old",
-        datetime.fromtimestamp(AT, timezone.utc),
+        datetime.fromtimestamp(AT, UTC),
         "movie",
         {},
         None,
@@ -546,7 +546,7 @@ async def test_manual_backdated_watch_overrides_clear_and_removes_resume_point(c
             "imdb_id": "tt0111161",
             "title": "The Shawshank Redemption",
             "media_type": "movie",
-            "watched_at": datetime.fromtimestamp(AT - 100, timezone.utc).isoformat(),
+            "watched_at": datetime.fromtimestamp(AT - 100, UTC).isoformat(),
         },
     )
     assert response.status_code == 201
@@ -620,7 +620,7 @@ async def test_provider_refresh_cannot_remove_an_aiostreams_drop(context):
     source = await ensure_dropped_watchlist_source(db, "user-one", "trakt", name="Trakt dropped")
     await upsert_watchlist_source_item(db, source, item)
     await db.commit()
-    await reconcile_dropped_source(db, source, now=datetime.now(timezone.utc), seen_item_ids=[])
+    await reconcile_dropped_source(db, source, now=datetime.now(UTC), seen_item_ids=[])
     assert (await pull(client))["watched"]["dropped"] == ["tt0903747"]
 
 

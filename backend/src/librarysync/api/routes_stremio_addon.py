@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 import httpx
@@ -556,7 +556,7 @@ async def update_stremio_addon_config(
         config.default_catalogs = catalogs
         flag_modified(config, "default_catalogs")
 
-    config.updated_at = datetime.now(timezone.utc)
+    config.updated_at = datetime.now(UTC)
     db.add(config)
     await db.commit()
     await db.refresh(config)
@@ -747,7 +747,7 @@ async def update_external_catalog(
     if "show_in_home" in fields:
         catalog.show_in_home = normalize_external_show_in_home(payload.show_in_home)
 
-    catalog.updated_at = datetime.now(timezone.utc)
+    catalog.updated_at = datetime.now(UTC)
     db.add(catalog)
     await db.commit()
     await db.refresh(catalog)
@@ -859,7 +859,7 @@ async def update_custom_catalog(
     if "order_dir" in fields:
         catalog.order_dir = _normalize_custom_order_dir(payload.order_dir)
 
-    catalog.updated_at = datetime.now(timezone.utc)
+    catalog.updated_at = datetime.now(UTC)
     db.add(catalog)
     await db.commit()
     await db.refresh(catalog)

@@ -1,7 +1,7 @@
 """Bridge explicit history edits into the independent Watch State projection."""
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from librarysync.core.stremio_addon import resolve_meta_id
 from librarysync.core.watch_state_events import _write_entry
@@ -17,7 +17,7 @@ async def record_manual_state(db, watched, media, episode, *, watch_changed=Fals
 
     body = {
         "id": str(uuid.uuid4()),
-        "at": int(datetime.now(timezone.utc).timestamp()),
+        "at": int(datetime.now(UTC).timestamp()),
         "metaId": meta_id,
         "scope": "episode" if episode else "movie",
         "videoId": _video_id(meta_id, episode) if episode else None,

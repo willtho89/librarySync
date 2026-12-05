@@ -7,7 +7,7 @@ Watch State inbox use them to recognise entries they have already processed.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,7 +39,7 @@ async def process_retention_once() -> int:
             return 0
         job_name = job.name
         try:
-            removed = await prune_finished_rows(db, datetime.now(timezone.utc))
+            removed = await prune_finished_rows(db, datetime.now(UTC))
         except Exception:
             logger.exception("Retention pruning failed")
             await fail_scheduled_job(db, job_name, RETENTION_RETRY_DELAY)

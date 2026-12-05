@@ -1,12 +1,12 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from librarysync.jobs import stremio_import
 from librarysync.jobs.stremio_import import ShowSummary
 
-NOW = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
 
 
 def test_series_bitfield_candidates_keep_their_own_episode() -> None:

@@ -4,7 +4,7 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from sqlalchemy import func, select
@@ -112,7 +112,7 @@ async def enqueue_outbox_job(
     status: str = "pending",
 ) -> OutboxJob:
     dedupe_key = _build_outbox_dedupe_key(user_id, target_provider, job_type, payload)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if dedupe_key:
         result = await db.execute(
             select(OutboxJob).where(
@@ -339,7 +339,7 @@ async def cancel_queued_pushes(db: AsyncSession, user_id: str, watched_item_ids:
         conditions.append(OutboxJob.payload["watched_item_id"].as_string().in_(watched_item_ids))
     result = await db.execute(select(OutboxJob).where(*conditions))
     jobs = result.scalars().all()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for job in jobs:
         job.status = "superseded"
         job.dedupe_key = None
@@ -695,7 +695,7 @@ class HistorySyncStrategy(SyncStrategy):
             self.provider,
             watched.id,
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         watch_status = "pending"
         if has_same_day_synced_watch and watched.rating is None:
             watch_status = "assumed_tracked"

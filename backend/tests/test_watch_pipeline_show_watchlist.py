@@ -9,13 +9,13 @@ Covers:
 """
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from librarysync.core.watch_pipeline import process_new_item_job
 
-NOW = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 7, 18, 10, 0, tzinfo=UTC)
 
 
 class _FakeScalarResult:

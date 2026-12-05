@@ -3,7 +3,7 @@
 import os
 import uuid
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DATABASE = os.environ.get("WATCH_STATE_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE, reason="Isolated PostgreSQL test URL required")
-PAST = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+PAST = (datetime.now(UTC) - timedelta(days=1)).isoformat()
 
 
 @pytest_asyncio.fixture
@@ -52,7 +52,7 @@ async def factory(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rating_delivery_keeps_the_state_lock_through_a_token_refresh(factory, monkeypatch):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with factory() as db:
         db.add(
             WatchStateEntry(
@@ -102,7 +102,7 @@ async def test_rating_delivery_keeps_the_state_lock_through_a_token_refresh(fact
     token = TraktToken(
         access_token="new-access",
         refresh_token="new-refresh",
-        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        expires_at=datetime.now(UTC) + timedelta(days=30),
         scope=None,
         token_type="bearer",
     )
@@ -146,9 +146,7 @@ async def _seed_watch_pushes(factory, watched_ids: list[str]) -> None:
         db.add(MediaItem(id="movie", media_type="movie", title="Movie"))
         await db.commit()
         for watched_id in watched_ids:
-            db.add(
-                WatchedItem(id=watched_id, user_id="u", media_item_id="movie", watched_at=datetime.now(timezone.utc))
-            )
+            db.add(WatchedItem(id=watched_id, user_id="u", media_item_id="movie", watched_at=datetime.now(UTC)))
         await db.commit()
         for watched_id in watched_ids:
             await enqueue_outbox_job(
@@ -222,7 +220,7 @@ async def test_delete_route_queues_provider_removal_for_a_push_that_was_in_fligh
         db.add(MediaItem(id="movie", media_type="movie", title="Movie", imdb_id="tt0000001"))
         db.add(Integration(id="lb", user_id="u", provider="letterboxd"))
         await db.commit()
-        db.add(WatchedItem(id="w1", user_id="u", media_item_id="movie", watched_at=datetime.now(timezone.utc)))
+        db.add(WatchedItem(id="w1", user_id="u", media_item_id="movie", watched_at=datetime.now(UTC)))
         await db.commit()
         db.add(WatchSync(id="lb-sync", user_id="u", watched_item_id="w1", provider="letterboxd", status="pending"))
         await integration_tokens.save_integration_secret(

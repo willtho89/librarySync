@@ -7,7 +7,7 @@ import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
@@ -240,7 +240,7 @@ async def test_history_paginates_ties_and_duplicates_with_credential_scoped_curs
     show = MediaItem(id=str(uuid4()), title="Synthetic Show", media_type="tv", imdb_id="tt0123456", year=2020)
     episode = EpisodeItem(id=str(uuid4()), show_media_item_id=show.id, season_number=2, episode_number=3)
     older, tie_a, tie_b = sorted(str(uuid4()) for _ in range(3))
-    date = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    date = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     async with mcp_db.begin() as db:
         db.add_all([movie, show])
         await db.flush()
@@ -311,7 +311,7 @@ async def test_find_title_is_exact_bounded_and_reports_only_the_callers_status(m
         await db.flush()
         db.add_all(
             [
-                WatchedItem(user_id=alice, episode_item_id=episode.id, watched_at=datetime.now(timezone.utc)),
+                WatchedItem(user_id=alice, episode_item_id=episode.id, watched_at=datetime.now(UTC)),
                 WatchlistItem(user_id=bob, media_item_id=show.id, type="tv", status="dropped", source="manual"),
             ]
         )
@@ -367,7 +367,7 @@ async def test_add_requires_its_own_true_form_and_only_creates_once(mcp_url, gra
     movie = MediaItem(id=str(uuid4()), title=title, media_type="movie", year=2020, imdb_id="tt0123456")
     dropped = MediaItem(id=str(uuid4()), title="Dropped", media_type="tv")
     removed = MediaItem(id=str(uuid4()), title="Removed", media_type="tv")
-    date = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    date = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     watched = WatchedItem(id=str(uuid4()), user_id=alice, media_item_id=movie.id, watched_at=date, rating=4.5)
     monkeypatch.setattr(security, "settings", replace(security.settings, secret_key="k" * 48, secret_key_previous=()))
     async with mcp_db.begin() as db:

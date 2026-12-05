@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
 
@@ -61,7 +61,7 @@ def create_access_token(subject: str, expires_minutes: int | None = None) -> str
     if not settings.secret_key:
         raise RuntimeError("LIBRARYSYNC_SECRET_KEY is not set")
     expire_minutes = expires_minutes or settings.jwt_access_token_minutes
-    expire_at = datetime.now(timezone.utc) + timedelta(minutes=expire_minutes)
+    expire_at = datetime.now(UTC) + timedelta(minutes=expire_minutes)
     payload = {"sub": subject, "exp": expire_at}
     return jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm)
 

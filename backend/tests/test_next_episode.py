@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -92,7 +92,7 @@ class TestOrderUpNextItems:
     def _item(self, media_item_id, last_watched_at, is_new_release):
         return {
             "media_item_id": media_item_id,
-            "last_watched_at": datetime(2024, 1, last_watched_at, tzinfo=timezone.utc),
+            "last_watched_at": datetime(2024, 1, last_watched_at, tzinfo=UTC),
             "is_new_release": is_new_release,
         }
 
@@ -243,14 +243,14 @@ async def test_find_next_episode_and_bulk_return_first_released_unwatched(db_ses
                 user_id=user.id,
                 media_item_id=None,
                 episode_item_id=first_show_ep1.id,
-                watched_at=datetime(2024, 1, 4, tzinfo=timezone.utc),
+                watched_at=datetime(2024, 1, 4, tzinfo=UTC),
                 source="manual",
             ),
             WatchedItem(
                 user_id=user.id,
                 media_item_id=None,
                 episode_item_id=second_show_ep1.id,
-                watched_at=datetime(2024, 1, 4, tzinfo=timezone.utc),
+                watched_at=datetime(2024, 1, 4, tzinfo=UTC),
                 source="manual",
             ),
             # Media-level watched row should be ignored for next-episode selection.
@@ -258,7 +258,7 @@ async def test_find_next_episode_and_bulk_return_first_released_unwatched(db_ses
                 user_id=user.id,
                 media_item_id=first_show.id,
                 episode_item_id=None,
-                watched_at=datetime(2024, 1, 4, tzinfo=timezone.utc),
+                watched_at=datetime(2024, 1, 4, tzinfo=UTC),
                 source="manual",
             ),
         ]
@@ -296,7 +296,7 @@ async def test_find_next_episode_uses_last_watched_episode_across_seasons(db_ses
             user_id=user.id,
             media_item_id=None,
             episode_item_id=season_two_ep2.id,
-            watched_at=datetime(2024, 2, 10, tzinfo=timezone.utc),
+            watched_at=datetime(2024, 2, 10, tzinfo=UTC),
             source="manual",
         )
     )
@@ -394,7 +394,7 @@ async def test_mark_next_episode_watched_raises_value_error_when_no_next_episode
                 user_id=user.id,
                 media_item_id=None,
                 episode_item_id=episode.id,
-                watched_at=datetime(2024, 1, 2, tzinfo=timezone.utc),
+                watched_at=datetime(2024, 1, 2, tzinfo=UTC),
                 source="manual",
             )
         )

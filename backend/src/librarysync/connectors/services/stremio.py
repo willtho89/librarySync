@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -167,7 +167,7 @@ async def fetch_cinemeta_video_ids(series_id: str) -> list[str]:
     series_id = series_id.strip()
     if not series_id:
         return []
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cached = _cinemeta_cache.get(series_id)
     if cached and now - cached[0] < CINEMETA_CACHE_TTL:
         return cached[1]

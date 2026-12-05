@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -221,7 +221,7 @@ async def invite_viewer(
         db.add(viewer)
     token = secrets.token_urlsafe(32)
     viewer.invitation_hash = hashlib.sha256(token.encode()).hexdigest()
-    viewer.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+    viewer.expires_at = datetime.now(UTC) + timedelta(days=1)
     await db.commit()
     return {"viewer": payload.viewer, "invitation": token, "expires_at": viewer.expires_at}
 
@@ -235,7 +235,7 @@ async def accept_viewer(
         .where(
             WatchStateViewer.invitation_hash == hashlib.sha256(payload.invitation.encode()).hexdigest(),
             WatchStateViewer.user_id.is_(None),
-            WatchStateViewer.expires_at > datetime.now(timezone.utc),
+            WatchStateViewer.expires_at > datetime.now(UTC),
         )
         .with_for_update()
     )
@@ -372,7 +372,7 @@ async def clear_resume(entry_id: str, user: User = Depends(get_current_user), db
     if not entry or entry.user_id != user.id or entry.category != "playback":
         raise HTTPException(404, "Resume point not found")
     entry.payload = {**entry.payload, "event": "start", "positionMs": None, "durationMs": None}
-    entry.occurred_at = datetime.now(timezone.utc)
+    entry.occurred_at = datetime.now(UTC)
     await db.commit()
 
 
@@ -388,7 +388,7 @@ async def manage_rating(
     if payload.event not in {"rated", "unrated"}:
         raise HTTPException(422, "This endpoint only changes ratings")
     body = validate_event(media_type, payload.videoId or payload.metaId, payload)
-    body.update(id=str(uuid.uuid4()), at=int(datetime.now(timezone.utc).timestamp()))
+    body.update(id=str(uuid.uuid4()), at=int(datetime.now(UTC).timestamp()))
     await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
     await apply_event(db, user.id, media_type, body)
     await db.commit()

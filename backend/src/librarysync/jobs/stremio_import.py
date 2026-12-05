@@ -4,7 +4,7 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -1203,7 +1203,7 @@ def _parse_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, (int, float)):
         return _parse_timestamp(float(value))
     if isinstance(value, str):
@@ -1219,7 +1219,7 @@ def _parse_datetime(value: Any) -> datetime | None:
             if cleaned.endswith("Z"):
                 cleaned = f"{cleaned[:-1]}+00:00"
             parsed = datetime.fromisoformat(cleaned)
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         except ValueError:
             return None
     return None
@@ -1228,7 +1228,7 @@ def _parse_datetime(value: Any) -> datetime | None:
 def _parse_timestamp(value: float) -> datetime:
     if value > 10_000_000_000:
         value /= 1000.0
-    return datetime.fromtimestamp(value, tz=timezone.utc)
+    return datetime.fromtimestamp(value, tz=UTC)
 
 
 def _extract_behavior_hint_id(item: dict[str, Any]) -> str | None:

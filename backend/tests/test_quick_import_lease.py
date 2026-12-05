@@ -1,7 +1,7 @@
 import asyncio
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,7 +21,7 @@ from librarysync.core.import_control import (  # noqa: E402
 from librarysync.db.models import Integration  # noqa: E402
 from librarysync.jobs import imports  # noqa: E402
 
-NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 WORKER_A = "worker-a"
 WORKER_B = "worker-b"
 
@@ -103,7 +103,7 @@ class TestClaimQuickImportRuns(unittest.TestCase):
         integration = Integration(
             user_id="user-1",
             provider="system",
-            config=_leased_config(WORKER_B, datetime.now(timezone.utc) + timedelta(minutes=5)),
+            config=_leased_config(WORKER_B, datetime.now(UTC) + timedelta(minutes=5)),
         )
         runs = self._claim(integration)
         self.assertEqual(runs, [])
@@ -112,7 +112,7 @@ class TestClaimQuickImportRuns(unittest.TestCase):
         integration = Integration(
             user_id="user-1",
             provider="system",
-            config=_leased_config(WORKER_B, datetime.now(timezone.utc) - timedelta(minutes=5)),
+            config=_leased_config(WORKER_B, datetime.now(UTC) - timedelta(minutes=5)),
         )
         runs = self._claim(integration)
         self.assertEqual(runs, [integration])
@@ -123,7 +123,7 @@ class TestClaimQuickImportRuns(unittest.TestCase):
         # Lease is taken over by this claim (owner is per claim, prefixed by the worker id).
         self.assertTrue(config[QUICK_IMPORT_LEASE_OWNER_KEY].startswith(f"{WORKER_A}/"))
         lease_until = datetime.fromisoformat(config[QUICK_IMPORT_LEASE_UNTIL_KEY])
-        self.assertGreater(lease_until, datetime.now(timezone.utc))
+        self.assertGreater(lease_until, datetime.now(UTC))
 
     def test_live_lease_from_same_worker_process_blocks_another_loop(self) -> None:
         # Another import loop of this worker process holds the run; worker ids are shared
@@ -131,7 +131,7 @@ class TestClaimQuickImportRuns(unittest.TestCase):
         integration = Integration(
             user_id="user-1",
             provider="system",
-            config=_leased_config(f"{WORKER_A}/other-claim", datetime.now(timezone.utc) + timedelta(minutes=5)),
+            config=_leased_config(f"{WORKER_A}/other-claim", datetime.now(UTC) + timedelta(minutes=5)),
         )
         runs = self._claim(integration)
         self.assertEqual(runs, [])
@@ -143,7 +143,7 @@ class TestClaimQuickImportRuns(unittest.TestCase):
             config={
                 "quick_import_status": "completed",
                 "quick_import_interval_seconds": 1800,
-                "quick_import_last_run_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+                "quick_import_last_run_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
             },
         )
         runs = self._claim(integration)

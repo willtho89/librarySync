@@ -2,7 +2,7 @@
 
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,7 +37,7 @@ def test_postgres_upgrade_and_downgrade_preserve_imported_history(monkeypatch):
                     id="w",
                     user_id="u",
                     media_item_id="m",
-                    watched_at=datetime.now(timezone.utc),
+                    watched_at=datetime.now(UTC),
                     source="aiostreams",
                 )
             )

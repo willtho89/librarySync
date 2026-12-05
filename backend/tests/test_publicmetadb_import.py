@@ -1,6 +1,6 @@
 import asyncio
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from librarysync.core.import_all import DEFAULT_IMPORT_QUEUE_ORDER, normalize_import_queue_order
@@ -26,7 +26,7 @@ class TestPublicMetaDbImport(unittest.TestCase):
             status="connected",
             config={"sync_enabled": False},
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with (
             patch(
                 "librarysync.jobs.publicmetadb_import.load_integration_with_secrets",
@@ -56,7 +56,7 @@ class TestPublicMetaDbImport(unittest.TestCase):
             status="connected",
             config={"sync_enabled": True},
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload = {
             "items": [
                 {
@@ -112,7 +112,7 @@ class TestPublicMetaDbImport(unittest.TestCase):
             status="connected",
             config={"sync_enabled": True},
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         payload = {
             "items": [
                 {

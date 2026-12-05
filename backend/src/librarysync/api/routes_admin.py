@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -855,7 +855,7 @@ async def _refresh_media_item_metadata(
         refreshed_from.append(provider_name)
 
     if refreshed:
-        media_item.metadata_refreshed_at = datetime.now(timezone.utc)
+        media_item.metadata_refreshed_at = datetime.now(UTC)
 
     return {
         "refreshed": refreshed,
@@ -875,7 +875,7 @@ async def reset_outbox_jobs(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_admin_api_key),
 ) -> JSONResponse:
-    cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=timeout_minutes)
+    cutoff_time = datetime.now(UTC) - timedelta(minutes=timeout_minutes)
 
     # Query for stuck jobs
     query = select(OutboxJob).where(
@@ -895,7 +895,7 @@ async def reset_outbox_jobs(
         .where(OutboxJob.id.in_(job_ids))
         .values(
             status="pending",
-            run_after=datetime.now(timezone.utc),
+            run_after=datetime.now(UTC),
             attempts=0,
             last_error=None,
         )
@@ -935,7 +935,7 @@ async def purge_jobs(
     if target_provider:
         conditions.append(OutboxJob.target_provider == target_provider)
     if older_than_hours:
-        cutoff_time = datetime.now(timezone.utc) - timedelta(hours=older_than_hours)
+        cutoff_time = datetime.now(UTC) - timedelta(hours=older_than_hours)
         conditions.append(OutboxJob.created_at < cutoff_time)
 
     if conditions:
@@ -1002,7 +1002,7 @@ async def schedule_metadata_backfill(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_admin_api_key),
 ) -> JSONResponse:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     job_name = METADATA_BACKFILL_FORCE_JOB if force else METADATA_BACKFILL_JOB
     result = await db.execute(select(ScheduledJob).where(ScheduledJob.name == job_name))
     job = result.scalars().first()
@@ -1033,7 +1033,7 @@ async def schedule_watchlist_refresh(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_admin_api_key),
 ) -> JSONResponse:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     result = await db.execute(select(ScheduledJob).where(ScheduledJob.name == WATCHLIST_REFRESH_JOB))
     job = result.scalars().first()
     if not job:
@@ -1062,7 +1062,7 @@ async def schedule_metadata_cache(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_admin_api_key),
 ) -> JSONResponse:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     result = await db.execute(select(ScheduledJob).where(ScheduledJob.name == METADATA_CACHE_JOB))
     job = result.scalars().first()
     if not job:

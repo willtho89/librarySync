@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -150,7 +150,7 @@ async def find_next_episodes_bulk(
     show_ids = list(dict.fromkeys(show_media_item_ids))
     if not show_ids:
         return {}
-    now_date = now_date or datetime.now(timezone.utc).date()
+    now_date = now_date or datetime.now(UTC).date()
     released = await _released_episodes(db, show_ids, now_date)
     watched_ids = await _watched_episode_ids(db, user_id, show_ids, now_date)
     next_episodes: dict[str, EpisodeItem] = {}
@@ -170,7 +170,7 @@ async def has_released_episodes(
     show_media_item_id: str,
     now_date: date | None = None,
 ) -> bool:
-    now_date = now_date or datetime.now(timezone.utc).date()
+    now_date = now_date or datetime.now(UTC).date()
     result = await db.execute(
         select(EpisodeItem.id)
         .where(
@@ -203,7 +203,7 @@ async def mark_next_episode_watched(
     next_episode = await find_next_episode(db, user_id, media_item.id)
     if not next_episode:
         raise ValueError("No released, unwatched episode found for this show")
-    watched_at = watched_at or datetime.now(timezone.utc)
+    watched_at = watched_at or datetime.now(UTC)
     watched = WatchedItem(
         user_id=user_id,
         media_item_id=None,

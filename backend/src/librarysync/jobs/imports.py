@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Protocol
 
 from sqlalchemy import select
@@ -139,7 +139,7 @@ async def process_quick_import_once(limit: int = 1) -> int:
         if not runs:
             return 0
         processed = 0
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for run in runs:
             processed += await _process_quick_import_run(db, run, now)
         return processed
@@ -152,7 +152,7 @@ async def process_import_all_once(limit: int = 1) -> int:
         if not runs:
             return 0
         processed = 0
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for run in runs:
             processed += await _process_import_all_run(db, run, now)
         return processed
@@ -169,7 +169,7 @@ def _claim_owner() -> str:
 
 
 async def _claim_quick_import_runs(db: AsyncSession, limit: int) -> list[Integration]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     owner = _claim_owner()
     candidate_limit = max(limit * 5, limit)
     async with db.begin():
@@ -245,7 +245,7 @@ async def _claim_import_all_runs(db: AsyncSession, limit: int) -> list[Integrati
             .order_by(Integration.updated_at)
             .with_for_update(skip_locked=True)
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         # Single-flight: skip runs another claim (any loop or process) is importing.
         runs = [run for run in result.scalars().all() if not import_all_lease_blocked(run.config, now, owner)][:limit]
         if not runs:

@@ -1,3 +1,4 @@
+from datetime import UTC
 from importlib import import_module
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def test_migration_retires_proxy_preserves_history_and_rebases_queues():
         metadata.create_all(connection)
         connection.execute(insert(User).values(id="u", username="u", password_hash="unused"))
         connection.execute(insert(MediaItem).values(id="m", media_type="movie", title="Kept"))
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         connection.execute(
             insert(WatchedItem).values(
@@ -40,7 +41,7 @@ def test_migration_retires_proxy_preserves_history_and_rebases_queues():
                 user_id="u",
                 media_item_id="m",
                 source="aiostreams",
-                watched_at=datetime.now(timezone.utc),
+                watched_at=datetime.now(UTC),
             )
         )
         connection.execute(

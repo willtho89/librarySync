@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,7 +48,7 @@ async def process_metadata_lookups_once(limit: int = 5) -> int:
 
 
 async def _claim_pending_requests(db: AsyncSession, limit: int) -> list[MetadataLookupRequest]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with db.begin():
         result = await db.execute(
             select(MetadataLookupRequest)
@@ -74,7 +74,7 @@ async def _claim_pending_requests(db: AsyncSession, limit: int) -> list[Metadata
 
 
 async def _process_request(db: AsyncSession, request: MetadataLookupRequest) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         local_candidates = await _lookup_local_candidates(db, request)
         service = MetadataProviderService(db, request.user_id)
@@ -209,7 +209,7 @@ def _media_item_to_candidate(item: MediaItem) -> MediaCandidate:
 
 
 async def _mark_failed(db: AsyncSession, request: MetadataLookupRequest, message: str) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     request.status = "failed"
     request.error = message[:500]
     request.completed_at = now
