@@ -907,7 +907,8 @@ def test_long_retry_after_is_honoured_up_to_a_day():
 
 
 @pytest.mark.asyncio
-async def test_provider_429_requeues_the_lookup_without_an_attempt(context, monkeypatch):
+@pytest.mark.parametrize("header, seconds", [("1e12", 86400), ("NaN", 60)])
+async def test_provider_429_requeues_the_lookup_without_an_attempt(context, monkeypatch, header, seconds):
     client, db, _ = context
     await client.post(f"{BASE}/watch_state/push/movie/tt0111161.json", json=movie_event("watchlisted"))
     job = await db.scalar(select(OutboxJob).where(OutboxJob.job_type == "metadata_update"))
@@ -916,18 +917,19 @@ async def test_provider_429_requeues_the_lookup_without_an_attempt(context, monk
     db.add(bucket)
     await db.commit()
     provider = tmdb_provider()
-    limited = status_error(429, {"Retry-After": "1e12"})
+    limited = status_error(429, {"Retry-After": header})
     provider.get_details.side_effect = provider.find_by_external_id.side_effect = limited
 
     async def load_provider(self, name):
         return provider if name == "tmdb" else None
 
     monkeypatch.setattr(metadata_enrichment.MetadataProviderService, "load_provider", load_provider)
+    before = datetime.now(timezone.utc)
     await process_outbox._process_job(db, job)
     assert provider.get_details.await_count + provider.find_by_external_id.await_count == 1
     assert (job.status, job.attempts) == ("failed_retryable", 0)
     run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=timezone.utc)
-    assert run_after > datetime.now(timezone.utc) + timedelta(hours=23)
+    assert timedelta(seconds=seconds - 5) <= run_after - before <= timedelta(seconds=seconds + 5)
 
 
 def status_error(status, headers=None):

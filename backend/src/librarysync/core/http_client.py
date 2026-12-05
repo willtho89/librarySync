@@ -7,6 +7,7 @@ outbound HTTP requests.
 """
 
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -43,6 +44,8 @@ def retry_after_seconds(response: httpx.Response) -> float | None:
         if retry_at.tzinfo is None:
             retry_at = retry_at.replace(tzinfo=timezone.utc)
         seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
+    if math.isnan(seconds):
+        return None
     # Bounded here, so callers can add it to a timestamp without overflowing.
     return min(max(seconds, 0.0), MAX_RETRY_AFTER.total_seconds())
 
