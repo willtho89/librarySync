@@ -962,6 +962,71 @@ async def test_unavailable_seasons_do_not_monopolize_later_windows(context, monk
     assert watchlist.episode_backfill_pending(show) == (status != 404)
 
 
+@pytest.mark.asyncio
+async def test_expired_episode_retries_yield_to_untried_seasons_and_posters(context, monkeypatch):
+    _, db, _ = context
+    tmdb_limited_to(monkeypatch, 2.0)
+    bucket = tmdb_bucket(2.0)
+    show = MediaItem(
+        id="z-show",
+        media_type="tv",
+        title="Fictional Series",
+        tmdb_id="1396",
+        raw={watchlist.EPISODE_BACKFILL_KEY: {"tmdb_id": "1396", "seasons": [7, 8, 9, 10]}},
+    )
+    film = MediaItem(id="a-film", media_type="movie", title="Fictional Film", tmdb_id="11")
+    db.add_all([bucket, show, film])
+    await db.flush()
+    db.add(WatchlistItem(user_id="user-one", media_item_id=film.id, type="movie", source="trakt"))
+    await db.commit()
+    sent = []
+
+    def handle(request):
+        path = request.url.path
+        sent.append(path)
+        if path == "/3/tv/1396/season/10":
+            return httpx.Response(*EPISODES[:1], json=EPISODES[1])
+        if path.startswith("/3/tv/1396/season/"):
+            return httpx.Response(503, json={})
+        return httpx.Response(200, json={"id": 11, "title": "Fictional Film", "poster_path": "/11.jpg"})
+
+    def client(**kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(tmdb, "get_http_client", client)
+    for _ in range(5):
+        checkpoint = show.raw[watchlist.EPISODE_BACKFILL_KEY]
+        retry_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        # Simulate the worst cadence: all previous retry timers have expired by the next run.
+        retries = dict.fromkeys(checkpoint.get("season_retry_at", {}), retry_at)
+        show.raw = {watchlist.EPISODE_BACKFILL_KEY: {**checkpoint, "season_retry_at": retries, "retry_at": retry_at}}
+        bucket.tokens = 2.0
+        bucket.last_refill_at = datetime.now(timezone.utc)
+        await db.commit()
+        await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
+
+    assert sent == [*(f"/3/tv/1396/season/{season}" for season in (7, 8, 9, 10, 10)), "/3/movie/11"]
+    assert await db.scalar(select(EpisodeItem.season_number).where(EpisodeItem.show_media_item_id == show.id)) == 10
+    assert film.poster_url and film.poster_url.endswith("/11.jpg")
+
+    # Once fresh work is done the least recently tried season gets the next turn.
+    now = datetime.now(timezone.utc)
+    retry_at = {str(season): (now - timedelta(seconds=age)).isoformat() for season, age in [(7, 1), (8, 2), (9, 3)]}
+    show.raw = {
+        watchlist.EPISODE_BACKFILL_KEY: {
+            "tmdb_id": "1396",
+            "seasons": [7, 8, 9],
+            "season_retry_at": retry_at,
+            "retry_at": min(retry_at.values()),
+        }
+    }
+    bucket.tokens = 2.0
+    bucket.last_refill_at = now
+    await db.commit()
+    await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
+    assert sent[-1] == "/3/tv/1396/season/9"
+
+
 def test_long_retry_after_is_honoured_up_to_a_day():
     assert process_outbox._throttle_delay(7200) == timedelta(hours=2)
     assert process_outbox._throttle_delay(None) == timedelta(seconds=60)

@@ -146,7 +146,7 @@ async def _backfill_media_items(
     tmdb_provider = provider_overrides.get("tmdb")
     tmdb_override = tmdb_provider if isinstance(tmdb_provider, EpisodeMetadataProvider) else None
     if tmdb_required and tmdb_override is not None:
-        await _resume_episode_backfills(db, user_id, batch_size, job, now, tmdb_override)
+        await _resume_episode_backfills(db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=False)
 
     direct_ids = select(WatchedItem.media_item_id.label("media_item_id")).where(
         WatchedItem.media_item_id.is_not(None),
@@ -291,7 +291,12 @@ async def _backfill_media_items(
         await extend_scheduled_job(db, job, METADATA_BACKFILL_LEASE)
         if throttled:
             logger.info("Metadata backfill stopped at the provider rate limit. The next run continues from the start")
-            break
+            return
+
+    # Retrying previously failed seasons is lower-priority than fresh artwork, even
+    # after their timers expire. Use whatever quota remains after normal backfill.
+    if tmdb_required and tmdb_override is not None:
+        await _resume_episode_backfills(db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=True)
 
 
 async def _resume_episode_backfills(
@@ -301,8 +306,10 @@ async def _resume_episode_backfills(
     job: ScheduledJob,
     now: datetime,
     provider: EpisodeMetadataProvider,
+    *,
+    allow_failed_seasons: bool,
 ) -> None:
-    """Spend the first tokens on pending seasons, oldest first across runs."""
+    """Resume checkpointed seasons oldest first across runs."""
     after = None
     while True:
         stmt = (
@@ -326,7 +333,9 @@ async def _resume_episode_backfills(
         for media_id, _ in rows:
             media = await db.get(MediaItem, media_id, with_for_update={"skip_locked": True}, populate_existing=True)
             if media is not None and episode_backfill_pending(media):
-                await backfill_show_episodes(db, user_id, media, provider_override=provider)
+                await backfill_show_episodes(
+                    db, user_id, media, provider_override=provider, allow_failed_seasons=allow_failed_seasons
+                )
             await db.commit()
         await extend_scheduled_job(db, job, METADATA_BACKFILL_LEASE)
 
