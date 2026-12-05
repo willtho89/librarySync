@@ -35,6 +35,7 @@ from librarysync.db.models import (
     MediaItem,
     OutboxJob,
     RateLimitBucket,
+    ScheduledJob,
     StremioAddonConfig,
     User,
     WatchedItem,
@@ -75,7 +76,13 @@ def movie_event(event="stop", **overrides):
 
 
 async def run_backfill(
-    db, monkeypatch, provider, batch_size=metadata_backfill.METADATA_BACKFILL_BATCH_SIZE, *, tmdb_required=False
+    db,
+    monkeypatch,
+    provider,
+    batch_size=metadata_backfill.METADATA_BACKFILL_BATCH_SIZE,
+    *,
+    tmdb_required=False,
+    scheduled_job=None,
 ):
     monkeypatch.setattr(metadata_backfill, "extend_scheduled_job", AsyncMock())
     now = datetime.now(timezone.utc)
@@ -91,7 +98,7 @@ async def run_backfill(
         db,
         "user-one",
         batch_size,
-        None,
+        scheduled_job,
         now=now,
         tmdb_required=tmdb_required,
         episode_refresh_cutoff=now - timedelta(days=1),
@@ -1025,6 +1032,54 @@ async def test_expired_episode_retries_yield_to_untried_seasons_and_posters(cont
     await db.commit()
     await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
     assert sent[-1] == "/3/tv/1396/season/9"
+
+
+@pytest.mark.asyncio
+async def test_backfill_alternates_priority_when_one_lookup_uses_the_whole_budget(context, monkeypatch):
+    _, db, _ = context
+    tmdb_limited_to(monkeypatch, 2.0)
+    bucket = tmdb_bucket(2.0)
+    job = ScheduledJob(name=metadata_backfill.METADATA_BACKFILL_JOB)
+    retry_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    show = MediaItem(
+        media_type="tv",
+        title="Fictional Series",
+        tmdb_id="1396",
+        raw={
+            watchlist.EPISODE_BACKFILL_KEY: {
+                "tmdb_id": "1396",
+                "seasons": [10],
+                "season_retry_at": {"10": retry_at},
+                "retry_at": retry_at,
+            }
+        },
+    )
+    film = MediaItem(media_type="movie", title="Fictional Film", imdb_id="tt0000004")
+    db.add_all([bucket, job, show, film])
+    await db.flush()
+    db.add(WatchlistItem(user_id="user-one", media_item_id=film.id, type="movie", source="trakt"))
+    await db.commit()
+
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.path)
+        if request.url.path == "/3/tv/1396/season/10":
+            return httpx.Response(200, json=EPISODES[1])
+        return httpx.Response(503, json={})
+
+    def client(**kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(tmdb, "get_http_client", client)
+    for _ in range(2):
+        bucket.tokens = 2.0
+        bucket.last_refill_at = datetime.now(timezone.utc)
+        await db.commit()
+        await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True, scheduled_job=job)
+
+    assert sent == ["/3/find/tt0000004", "/3/tv/1396/season/10", "/3/tv/1396/season/10"]
+    assert await db.scalar(select(EpisodeItem.season_number).where(EpisodeItem.show_media_item_id == show.id)) == 10
 
 
 def test_long_retry_after_is_honoured_up_to_a_day():

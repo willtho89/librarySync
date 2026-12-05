@@ -145,8 +145,13 @@ async def _backfill_media_items(
 ) -> None:
     tmdb_provider = provider_overrides.get("tmdb")
     tmdb_override = tmdb_provider if isinstance(tmdb_provider, EpisodeMetadataProvider) else None
+    retries_first = False
     if tmdb_required and tmdb_override is not None:
-        await _resume_episode_backfills(db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=False)
+        if job is not None:
+            retries_first = await _take_episode_retry_turn(db, job, now)
+        await _resume_episode_backfills(
+            db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=retries_first
+        )
 
     direct_ids = select(WatchedItem.media_item_id.label("media_item_id")).where(
         WatchedItem.media_item_id.is_not(None),
@@ -293,10 +298,24 @@ async def _backfill_media_items(
             logger.info("Metadata backfill stopped at the provider rate limit. The next run continues from the start")
             return
 
-    # Retrying previously failed seasons is lower-priority than fresh artwork, even
-    # after their timers expire. Use whatever quota remains after normal backfill.
-    if tmdb_required and tmdb_override is not None:
+    # On a normal-first turn, retries can still use whatever quota remains.
+    if tmdb_required and tmdb_override is not None and not retries_first:
         await _resume_episode_backfills(db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=True)
+
+
+async def _take_episode_retry_turn(db: AsyncSession, job: ScheduledJob, now: datetime) -> bool:
+    """Alternate priority even when a single call takes the whole bucket."""
+    # The parent job's lease owns this subordinate schedule. A queued retry
+    # turn runs first on the next invocation; a consumed turn is unscheduled.
+    name = f"{job.name}:episode_retry_turn"
+    turn = await db.get(ScheduledJob, name, with_for_update=True, populate_existing=True)
+    retries_first = turn is not None and turn.next_run_at is not None
+    if turn is None:
+        turn = ScheduledJob(name=name)
+        db.add(turn)
+    turn.next_run_at = None if retries_first else now
+    await db.commit()
+    return retries_first
 
 
 async def _resume_episode_backfills(
