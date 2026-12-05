@@ -2,11 +2,19 @@ import logging
 import random
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, or_, select, union_all
+from sqlalchemy import and_, exists, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from librarysync.connectors.metadata.base import MetadataProvider
-from librarysync.core.metadata_enrichment import enrich_watched_metadata
+from librarysync.connectors.metadata.base import EpisodeMetadataProvider, MetadataProvider
+from librarysync.core.metadata_enrichment import (
+    LookupOutcome,
+    enrich_watched_metadata,
+    is_watch_state_placeholder,
+    missed_recently,
+    no_recent_lookup_miss_clause,
+    settle_metadata_lookup,
+    watch_state_placeholder_clause,
+)
 from librarysync.core.metadata_providers import load_random_provider
 from librarysync.core.scheduler import (
     claim_scheduled_job,
@@ -14,14 +22,22 @@ from librarysync.core.scheduler import (
     extend_scheduled_job,
     fail_scheduled_job,
 )
-from librarysync.core.watchlist import backfill_show_episodes
+from librarysync.core.watch_pipeline import ACTIVE_OUTBOX_STATUSES
+from librarysync.core.watchlist import (
+    WATCHLIST_TERMINAL_STATUSES,
+    backfill_show_episodes,
+    episode_backfill_due_clause,
+    episode_backfill_pending,
+)
 from librarysync.db.models import (
     EpisodeItem,
     Integration,
     IntegrationSecret,
     MediaItem,
+    OutboxJob,
     ScheduledJob,
     WatchedItem,
+    WatchlistItem,
 )
 from librarysync.db.session import SessionLocal, init_session_factory
 from librarysync.jobs.simkl_calendar import process_simkl_calendar_once
@@ -127,13 +143,37 @@ async def _backfill_media_items(
     provider_overrides: dict[str, MetadataProvider],
     use_overrides_only: bool,
 ) -> None:
+    tmdb_provider = provider_overrides.get("tmdb")
+    tmdb_override = tmdb_provider if isinstance(tmdb_provider, EpisodeMetadataProvider) else None
+    retries_first = False
+    if tmdb_required and tmdb_override is not None:
+        if job is not None:
+            retries_first = await _take_episode_retry_turn(db, job, now)
+        await _resume_episode_backfills(
+            db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=retries_first
+        )
+
     direct_ids = select(WatchedItem.media_item_id.label("media_item_id")).where(
         WatchedItem.media_item_id.is_not(None),
     )
     episode_ids = select(EpisodeItem.show_media_item_id.label("media_item_id")).join(
         WatchedItem, WatchedItem.episode_item_id == EpisodeItem.id
     )
-    union_ids = union_all(direct_ids, episode_ids).subquery()
+    # Placeholders that are only watchlisted, dropped, rated or in playback have no watch to find them by.
+    placeholder_ids = select(MediaItem.id.label("media_item_id")).where(
+        watch_state_placeholder_clause(),
+        no_recent_lookup_miss_clause(now),
+    )
+    watchlist_ids = (
+        select(WatchlistItem.media_item_id.label("media_item_id"))
+        .join(MediaItem, MediaItem.id == WatchlistItem.media_item_id)
+        .where(
+            MediaItem.poster_url.is_(None),
+            no_recent_lookup_miss_clause(now),
+            WatchlistItem.status.not_in(WATCHLIST_TERMINAL_STATUSES),
+        )
+    )
+    union_ids = union_all(direct_ids, episode_ids, placeholder_ids, watchlist_ids).subquery()
 
     missing_predicate = _missing_metadata_predicate(tmdb_required)
     episode_predicate = _episode_refresh_predicate(tmdb_required, episode_refresh_cutoff)
@@ -141,41 +181,86 @@ async def _backfill_media_items(
         or_(missing_predicate, episode_predicate) if episode_predicate is not None else missing_predicate
     )
 
-    tmdb_override = provider_overrides.get("tmdb")
-    offset = 0
+    # Keyset pagination: rows fixed in one batch leave the candidate set, which would shift an OFFSET.
+    last_id = ""
     while True:
         result = await db.execute(
             select(MediaItem.id)
             .join(union_ids, union_ids.c.media_item_id == MediaItem.id)
             .where(
+                MediaItem.id > last_id,
                 MediaItem.media_type.in_(["movie", "tv", "anime"]),
                 candidate_predicate,
             )
             .distinct()
             .order_by(MediaItem.id)
-            .offset(offset)
             .limit(batch_size)
         )
         media_ids = [row[0] for row in result.all() if row[0]]
         if not media_ids:
             break
+        last_id = media_ids[-1]
 
-        items_result = await db.execute(
-            select(MediaItem).where(
-                MediaItem.id.in_(media_ids),
-                MediaItem.media_type.in_(["movie", "tv", "anime"]),
+        throttled = False
+        for media_id in media_ids:
+            # One title per transaction, so its row lock and the rate limit buckets are held only for its lookup.
+            media_item = await db.get(
+                MediaItem,
+                media_id,
+                with_for_update={"skip_locked": True},
+                populate_existing=True,
             )
-        )
-        media_items = items_result.scalars().all()
-
-        for media_item in media_items:
-            if provider_overrides and _should_refresh_media_metadata(media_item, tmdb_required):
-                if force_metadata_refresh or _should_sample_media_item(
-                    media_item,
-                    now,
-                    metadata_refresh_delta,
-                    METADATA_BACKFILL_SAMPLE_RATE,
+            if media_item is None:
+                # Gone, or another worker holds it. A later run takes it up.
+                continue
+            placeholder = is_watch_state_placeholder(media_item)
+            poster_lookup = not media_item.poster_url and bool(
+                await db.scalar(
+                    select(
+                        exists().where(
+                            WatchlistItem.media_item_id == media_item.id,
+                            WatchlistItem.status.not_in(WATCHLIST_TERMINAL_STATUSES),
+                        )
+                    )
+                )
+            )
+            targeted_lookup = placeholder or poster_lookup
+            refresh_episodes = tmdb_override is not None and _should_refresh_episode_list(
+                media_item,
+                episode_refresh_cutoff,
+                tmdb_required=tmdb_required,
+                force_episode_refresh=force_episode_refresh,
+            )
+            watched = False
+            if not targeted_lookup or refresh_episodes:
+                watched = bool(
+                    await db.scalar(
+                        select(
+                            or_(
+                                direct_ids.where(WatchedItem.media_item_id == media_id).exists(),
+                                episode_ids.where(EpisodeItem.show_media_item_id == media_id).exists(),
+                            )
+                        )
+                    )
+                )
+            if (
+                provider_overrides
+                and (targeted_lookup or watched)
+                and not (targeted_lookup and missed_recently(media_item, now))
+                and _should_refresh_media_metadata(media_item, tmdb_required)
+                and not await _lookup_queued(db, media_item.id)
+            ):
+                if (
+                    targeted_lookup
+                    or force_metadata_refresh
+                    or _should_sample_media_item(
+                        media_item,
+                        now,
+                        metadata_refresh_delta,
+                        METADATA_BACKFILL_SAMPLE_RATE,
+                    )
                 ):
+                    outcome = LookupOutcome(budgeted=True)
                     await enrich_watched_metadata(
                         db,
                         user_id,
@@ -183,26 +268,109 @@ async def _backfill_media_items(
                         None,
                         provider_overrides=provider_overrides,
                         use_overrides_only=use_overrides_only,
+                        outcome=outcome,
                     )
-                    media_item.metadata_refreshed_at = now
-            if _should_refresh_episode_list(
-                media_item,
-                episode_refresh_cutoff,
-                tmdb_required=tmdb_required,
-                force_episode_refresh=force_episode_refresh,
+                    if targeted_lookup:
+                        settle_metadata_lookup(media_item, outcome, now, require_poster=poster_lookup)
+                    elif outcome.retry_at is None:
+                        media_item.metadata_refreshed_at = now
+                    if outcome.retry_at is not None:
+                        throttled = True
+            if (
+                not throttled
+                and watched
+                and refresh_episodes
+                and tmdb_override is not None
+                and not episode_backfill_pending(media_item)
             ):
-                if tmdb_override is None:
-                    continue
                 await backfill_show_episodes(
                     db,
                     user_id,
                     media_item,
                     provider_override=tmdb_override,
                 )
+            await db.commit()
+            if throttled:
+                break
 
-        await db.commit()
         await extend_scheduled_job(db, job, METADATA_BACKFILL_LEASE)
-        offset += batch_size
+        if throttled:
+            logger.info("Metadata backfill stopped at the provider rate limit. The next run continues from the start")
+            return
+
+    # On a normal-first turn, retries can still use whatever quota remains.
+    if tmdb_required and tmdb_override is not None and not retries_first:
+        await _resume_episode_backfills(db, user_id, batch_size, job, now, tmdb_override, allow_failed_seasons=True)
+
+
+async def _take_episode_retry_turn(db: AsyncSession, job: ScheduledJob, now: datetime) -> bool:
+    """Alternate priority even when a single call takes the whole bucket."""
+    # The parent job's lease owns this subordinate schedule. A queued retry
+    # turn runs first on the next invocation; a consumed turn is unscheduled.
+    name = f"{job.name}:episode_retry_turn"
+    turn = await db.get(ScheduledJob, name, with_for_update=True, populate_existing=True)
+    retries_first = turn is not None and turn.next_run_at is not None
+    if turn is None:
+        turn = ScheduledJob(name=name)
+        db.add(turn)
+    turn.next_run_at = None if retries_first else now
+    await db.commit()
+    return retries_first
+
+
+async def _resume_episode_backfills(
+    db: AsyncSession,
+    user_id: str,
+    batch_size: int,
+    job: ScheduledJob,
+    now: datetime,
+    provider: EpisodeMetadataProvider,
+    *,
+    allow_failed_seasons: bool,
+) -> None:
+    """Resume checkpointed seasons oldest first across runs."""
+    after = None
+    while True:
+        stmt = (
+            select(MediaItem.id, MediaItem.updated_at)
+            .where(episode_backfill_due_clause(now), MediaItem.updated_at < now)
+            .order_by(MediaItem.updated_at, MediaItem.id)
+            .limit(batch_size)
+        )
+        if after is not None:
+            last_id, last_update = after
+            stmt = stmt.where(
+                or_(
+                    MediaItem.updated_at > last_update,
+                    and_(MediaItem.updated_at == last_update, MediaItem.id > last_id),
+                )
+            )
+        rows = (await db.execute(stmt)).all()
+        if not rows:
+            return
+        after = rows[-1]
+        for media_id, _ in rows:
+            media = await db.get(MediaItem, media_id, with_for_update={"skip_locked": True}, populate_existing=True)
+            if media is not None and episode_backfill_pending(media):
+                await backfill_show_episodes(
+                    db, user_id, media, provider_override=provider, allow_failed_seasons=allow_failed_seasons
+                )
+            await db.commit()
+        await extend_scheduled_job(db, job, METADATA_BACKFILL_LEASE)
+
+
+async def _lookup_queued(db: AsyncSession, media_item_id: str) -> bool:
+    """Whether a metadata_update job is waiting for or running on the title, which the backfill leaves to it."""
+    job_id = await db.scalar(
+        select(OutboxJob.id)
+        .where(
+            OutboxJob.job_type == "metadata_update",
+            OutboxJob.status.in_(ACTIVE_OUTBOX_STATUSES),
+            OutboxJob.payload["media_item_id"].as_string() == media_item_id,
+        )
+        .limit(1)
+    )
+    return job_id is not None
 
 
 async def _is_tmdb_required(db: AsyncSession) -> bool:
@@ -233,6 +401,8 @@ async def _load_background_provider_overrides(
 
 
 def _should_refresh_media_metadata(media_item: MediaItem, tmdb_required: bool) -> bool:
+    if is_watch_state_placeholder(media_item):
+        return True
     missing_imdb = not media_item.imdb_id
     missing_tvdb = not media_item.tvdb_id
     missing_tmdb = tmdb_required and not media_item.tmdb_id
@@ -253,6 +423,7 @@ def _should_refresh_episode_list(
         return False
     if media_item.media_type not in {"tv", "anime"}:
         return False
+
     updated_at = media_item.updated_at
     if not updated_at:
         return True
@@ -261,6 +432,7 @@ def _should_refresh_episode_list(
 
 def _missing_metadata_predicate(tmdb_required: bool):
     predicates = [
+        watch_state_placeholder_clause(),
         MediaItem.imdb_id.is_(None),
         MediaItem.tvdb_id.is_(None),
         MediaItem.poster_url.is_(None),
