@@ -6,7 +6,6 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -55,6 +54,7 @@ from librarysync.connectors.services.trakt import (
     TraktError,
     has_required_trakt_fields,
 )
+from librarysync.core.http_client import MAX_RETRY_AFTER, retry_after_seconds
 from librarysync.core.import_control import load_blocked_outbox_users
 from librarysync.core.integration_tokens import (
     ensure_letterboxd_access_token,
@@ -63,6 +63,7 @@ from librarysync.core.integration_tokens import (
     expire_access_token,
 )
 from librarysync.core.integrations import load_integration_with_secrets
+from librarysync.core.metadata_enrichment import MetadataLookupThrottled
 from librarysync.core.publicmetadb import is_publicmetadb_sync_enabled
 from librarysync.core.rate_limiter import RATE_LIMITER
 from librarysync.core.ratings import coerce_star_rating
@@ -70,6 +71,7 @@ from librarysync.core.shutdown import shutdown_requested
 from librarysync.core.watch_pipeline import (
     WATCH_DELETED_ERROR,
     WATCH_PUSH_JOB_TYPES,
+    process_metadata_update_job,
     process_new_item_job,
     process_watchlist_update_job,
 )
@@ -339,6 +341,9 @@ class InternalOutboxHandler(OutboxHandler):
             return DeliveryResult(None, None, None)
         if job.job_type == "watchlist_update":
             await process_watchlist_update_job(db, job)
+            return DeliveryResult(None, None, None)
+        if job.job_type == "metadata_update":
+            await process_metadata_update_job(db, job)
             return DeliveryResult(None, None, None)
         raise ValueError(f"Unsupported outbox job {job.target_provider}:{job.job_type}")
 
@@ -3339,6 +3344,8 @@ def _provider_error_formatters() -> tuple[tuple[type[Exception], Any], ...]:
 
 
 def _describe_failure(exc: Exception) -> DeliveryFailure:
+    if isinstance(exc, MetadataLookupThrottled):
+        return DeliveryFailure("failed_retryable", str(exc), 429, exc.retry_after)
     for error_type, formatter in _provider_error_formatters():
         if isinstance(exc, error_type):
             status_code = getattr(exc, "status_code", None)
@@ -3359,25 +3366,12 @@ def _retry_after_seconds(exc: BaseException) -> float | None:
     cause = exc.__cause__
     if not isinstance(cause, httpx.HTTPStatusError):
         return None
-    value = cause.response.headers.get("Retry-After")
-    if not value:
-        return None
-    try:
-        return max(float(value), 0.0)
-    except ValueError:
-        pass
-    try:
-        retry_at = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
-        return None
-    if retry_at.tzinfo is None:
-        retry_at = retry_at.replace(tzinfo=UTC)
-    return max((retry_at - datetime.now(UTC)).total_seconds(), 0.0)
+    return retry_after_seconds(cause.response)
 
 
 def _throttle_delay(retry_after: float | None) -> timedelta:
     seconds = retry_after if retry_after is not None else 60.0
-    return timedelta(seconds=min(max(seconds, 1.0), 3600.0))
+    return timedelta(seconds=min(max(seconds, 1.0), MAX_RETRY_AFTER.total_seconds()))
 
 
 def _classify_failure(status_code: int | None, message: str | None) -> str:
