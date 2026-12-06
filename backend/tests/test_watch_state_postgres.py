@@ -3,7 +3,7 @@
 import asyncio
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -161,7 +161,7 @@ async def test_backfill_and_another_accounts_poster_job_do_not_duplicate_request
 
     provider.get_details.side_effect = details
     monkeypatch.setattr(metadata_backfill, "extend_scheduled_job", AsyncMock())
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with factory() as backfill, factory() as outbox:
         job = OutboxJob(
             user_id="u",

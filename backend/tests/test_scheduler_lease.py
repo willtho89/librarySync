@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -7,7 +7,7 @@ from librarysync.core import scheduler
 from librarysync.db.models import Base, ScheduledJob
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-NOW = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 7, 12, 0, tzinfo=UTC)
 
 
 @pytest_asyncio.fixture
@@ -54,7 +54,7 @@ async def test_owner_completes_and_clears_lease(factory):
     async with factory() as db:
         stored = await db.get(ScheduledJob, "backfill")
         assert stored.lease_owner is None
-        assert stored.next_run_at.replace(tzinfo=timezone.utc) == NOW + timedelta(hours=1)
+        assert stored.next_run_at.replace(tzinfo=UTC) == NOW + timedelta(hours=1)
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 
 import logging
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -54,7 +54,7 @@ def _show_keys(show: MediaItem):
 
 
 async def refresh_simkl_calendar(db: AsyncSession, client_id: str, today: date | None = None) -> int:
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(UTC).date()
     first = today.replace(day=1)
     previous = first - timedelta(days=1)
     # Fetch all files before modifying local data. Archives cover recently aired

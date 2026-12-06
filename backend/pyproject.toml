@@ -42,7 +42,7 @@ librarysync = [
 ]
 
 [dependency-groups]
-dev = ["ruff>=0.16.10", "pytest>=9.1.1", "pytest-asyncio>=1.5.0", "aiosqlite>=0.22.1"]
+dev = ["ruff>=0.17.6", "pytest>=9.1.1", "pytest-asyncio>=1.5.0", "aiosqlite>=0.22.1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

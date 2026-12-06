@@ -1,7 +1,7 @@
 """Watchlist imports must not reconcile removals against failed or page-capped listings."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,7 +11,7 @@ from librarysync.connectors.services.simkl import SimklError
 from librarysync.connectors.services.trakt import TraktClient, TraktError
 from librarysync.jobs import letterboxd_import, simkl_import, trakt_import
 
-NOW = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
 PERSONAL = SimpleNamespace(id="src-personal", source_type="personal", external_id=None, url=None)
 INTEGRATION = SimpleNamespace(user_id="user-1")
 

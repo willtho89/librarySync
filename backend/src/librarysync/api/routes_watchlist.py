@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -161,7 +161,7 @@ async def add_watchlist_item(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     media_ids = normalize_media_ids(
         {
             "imdb_id": payload.imdb_id,
@@ -469,7 +469,7 @@ async def update_watchlist_source(
     if not source:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Watchlist source not found")
     source.is_enabled = bool(payload.is_enabled)
-    source.updated_at = datetime.now(timezone.utc)
+    source.updated_at = datetime.now(UTC)
     db.add(source)
     await db.commit()
     return {
@@ -554,7 +554,7 @@ async def list_watchlist_items(
         query = query.where(WatchlistItem.status != "dropped")
 
     if status and status != "all" and status_filter_values:
-        filter_now_date = datetime.now(timezone.utc).date()
+        filter_now_date = datetime.now(UTC).date()
         query = apply_combined_status_filter(
             query,
             user_id=current_user.id,
@@ -651,7 +651,7 @@ async def list_watchlist_items(
                 )
             )
 
-    now_date = datetime.now(timezone.utc).date()
+    now_date = datetime.now(UTC).date()
     tv_media_ids = [media.id for _, media in rows if media.media_type == "tv"]
     progress_map = await _get_show_progress_bulk(db, current_user.id, tv_media_ids)
     items = []
@@ -832,7 +832,7 @@ async def restore_watchlist_item(
         return {"id": item.id, "status": "unchanged"}
 
     item.status = "added"
-    item.updated_at = datetime.now(timezone.utc)
+    item.updated_at = datetime.now(UTC)
     await log_watchlist_event(
         db,
         current_user.id,
@@ -895,7 +895,7 @@ async def enable_watchlist_rewatch(
             watched_count=progress["watched"],
             first_air_date=media_item.first_air_date,
             earliest_air_date=progress.get("earliest_air_date"),
-            now_date=datetime.now(timezone.utc).date(),
+            now_date=datetime.now(UTC).date(),
         )
         is_eligible = current_status == "watched"
 
@@ -1013,7 +1013,7 @@ async def mark_watchlist_item_watched(
         )
         is_rewatch = check_rewatch.scalars().first() is not None
 
-    watched_at = datetime.now(timezone.utc)
+    watched_at = datetime.now(UTC)
     watched = WatchedItem(
         user_id=current_user.id,
         media_item_id=target_media.id if target_media else None,
@@ -1087,7 +1087,7 @@ async def _get_show_progress_bulk(db: AsyncSession, user_id: str, media_item_ids
     if not media_item_ids:
         return {}
 
-    now = datetime.now(timezone.utc).date()
+    now = datetime.now(UTC).date()
     released_subq = (
         select(
             EpisodeItem.show_media_item_id.label("media_item_id"),
@@ -1175,7 +1175,7 @@ async def _refresh_watchlist_statuses_for_filter(
     if not rows:
         return
 
-    now_date = datetime.now(timezone.utc).date()
+    now_date = datetime.now(UTC).date()
     tv_media_ids = [media.id for _, media in rows if media.media_type == "tv"]
     progress_map = await _get_show_progress_bulk(db, user_id, tv_media_ids)
     status_changed = False

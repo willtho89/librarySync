@@ -1,7 +1,7 @@
 """Public SIMKL calendar v2 files, separate from authenticated history imports."""
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from librarysync.connectors.services.simkl import SimklError
 from librarysync.core.http_client import get_app_version, get_http_client
@@ -73,7 +73,7 @@ def parse_calendar(payload: object, catalog: str) -> list[CalendarEpisode]:
                 season=season,
                 number=number,
                 title=episode.get("title") if isinstance(episode.get("title"), str) else None,
-                aired_at=aired_at.astimezone(timezone.utc),
+                aired_at=aired_at.astimezone(UTC),
                 finale_type=finale if finale in {1, 2, 3} else None,
             )
         )

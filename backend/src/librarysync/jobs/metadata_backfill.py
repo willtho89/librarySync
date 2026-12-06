@@ -1,6 +1,6 @@
 import logging
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, exists, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,7 +102,7 @@ async def run_metadata_backfill(
     force_episode_refresh: bool = False,
 ) -> None:
     logger.info("Starting metadata backfill")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     tmdb_required = await _is_tmdb_required(db)
     provider_overrides = await _load_background_provider_overrides(db)
     use_overrides_only = True

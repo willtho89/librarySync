@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 from sqlalchemy import and_, or_, select
@@ -95,7 +95,7 @@ class LookupOutcome:
             cost = request_cost(provider.provider, call)
             decision = await RATE_LIMITER.try_acquire(db, provider.context.user_id, provider.provider, cost=cost)
             if decision and not decision.allowed:
-                self.retry_at = decision.retry_at or datetime.now(timezone.utc)
+                self.retry_at = decision.retry_at or datetime.now(UTC)
                 return False
         self.requests += 1
         return True
@@ -105,7 +105,7 @@ class LookupOutcome:
         status = response.status_code if response is not None else None
         if status == 429:
             wait = retry_after_seconds(response) or DEFAULT_RETRY_AFTER
-            self.retry_at = datetime.now(timezone.utc) + timedelta(seconds=wait)
+            self.retry_at = datetime.now(UTC) + timedelta(seconds=wait)
         elif status in {401, 403}:
             self.denied.append(f"{provider.provider}: {exc}")
         elif status != 404:
@@ -118,7 +118,7 @@ class MetadataLookupThrottled(Exception):
 
     def __init__(self, retry_at: datetime) -> None:
         super().__init__(f"Metadata lookup deferred until {retry_at.isoformat()}")
-        self.retry_after = max((retry_at - datetime.now(timezone.utc)).total_seconds(), 0.0)
+        self.retry_after = max((retry_at - datetime.now(UTC)).total_seconds(), 0.0)
 
 
 class MetadataLookupFailed(Exception):
@@ -671,12 +671,12 @@ def watch_state_placeholder_clause():
 
 def needs_placeholder_lookup(media_item: MediaItem, now: datetime | None = None) -> bool:
     """A placeholder with no confirmed miss in the last LOOKUP_MISS_COOLDOWN."""
-    return is_watch_state_placeholder(media_item) and not missed_recently(media_item, now or datetime.now(timezone.utc))
+    return is_watch_state_placeholder(media_item) and not missed_recently(media_item, now or datetime.now(UTC))
 
 
 def needs_metadata_lookup(media_item: MediaItem, now: datetime | None = None) -> bool:
     """A placeholder or posterless title with no recent confirmed miss."""
-    return _lookup_unresolved(media_item) and not missed_recently(media_item, now or datetime.now(timezone.utc))
+    return _lookup_unresolved(media_item) and not missed_recently(media_item, now or datetime.now(UTC))
 
 
 def _lookup_unresolved(media_item: MediaItem) -> bool:
@@ -690,7 +690,7 @@ def missed_recently(media_item: MediaItem, now: datetime) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     if missed.tzinfo is None:
-        missed = missed.replace(tzinfo=timezone.utc)
+        missed = missed.replace(tzinfo=UTC)
     return now - missed < LOOKUP_MISS_COOLDOWN
 
 

@@ -1,7 +1,7 @@
 """Independent ratings fan out through the existing per-provider outbox."""
 
 import math
-from datetime import timezone
+from datetime import UTC
 
 from sqlalchemy import select
 
@@ -47,7 +47,7 @@ async def enqueue_rating_delivery(db, entry, media, episode):
             "movie_ids" if entry.scope == "movie" else "show_ids": ids,
             "tmdb_id": media.tmdb_id if media else None,
             "anilist_id": media.anilist_id if media else None,
-            "protocol_at": int(entry.occurred_at.replace(tzinfo=timezone.utc).timestamp()),
+            "protocol_at": int(entry.occurred_at.replace(tzinfo=UTC).timestamp()),
             "protocol_event": entry.payload["event"],
             "protocol_rating": value,
         }

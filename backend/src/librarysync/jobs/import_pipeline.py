@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy import select
@@ -85,7 +85,7 @@ async def process_import_candidates(
     if not candidate_list:
         return 0
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     entry_keys = [candidate.entry_key for candidate in candidate_list]
     if existing_entry_keys is None:
         existing_entry_keys = await load_existing_entry_keys(

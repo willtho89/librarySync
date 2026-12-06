@@ -1,6 +1,6 @@
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -11,8 +11,8 @@ from librarysync.core.import_history import update_import_history_merge  # noqa:
 
 class TestImportHistoryMerge(unittest.TestCase):
     def test_update_import_history_merge_updates_matching_entry(self) -> None:
-        required_at = datetime(2024, 1, 2, tzinfo=timezone.utc)
-        completed_at = datetime(2024, 1, 3, tzinfo=timezone.utc)
+        required_at = datetime(2024, 1, 2, tzinfo=UTC)
+        completed_at = datetime(2024, 1, 3, tzinfo=UTC)
         config = {
             "import_history": [
                 {
@@ -40,7 +40,7 @@ class TestImportHistoryMerge(unittest.TestCase):
         self.assertIsNone(older["merge_error"])
 
     def test_update_import_history_merge_no_history(self) -> None:
-        required_at = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        required_at = datetime(2024, 1, 2, tzinfo=UTC)
         config = {"other": "value"}
 
         updated = update_import_history_merge(config, required_at, None, None)

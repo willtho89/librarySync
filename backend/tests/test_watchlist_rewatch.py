@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -45,13 +45,13 @@ def test_set_watchlist_rewatch_request_updates_item_and_logs(monkeypatch) -> Non
             "media-1",
             enabled=True,
             reason="manual",
-            now=datetime(2026, 4, 17, tzinfo=timezone.utc),
+            now=datetime(2026, 4, 17, tzinfo=UTC),
         )
     )
 
     assert changed is True
     assert item.rewatch_requested is True
-    assert item.rewatch_requested_at == datetime(2026, 4, 17, tzinfo=timezone.utc)
+    assert item.rewatch_requested_at == datetime(2026, 4, 17, tzinfo=UTC)
     assert events == [
         (
             "user-1",
@@ -92,7 +92,7 @@ def test_clear_watchlist_rewatch_request_keeps_flag_for_older_watch(monkeypatch)
     item = SimpleNamespace(
         status="watched",
         rewatch_requested=True,
-        rewatch_requested_at=datetime(2026, 4, 17, 12, 0, tzinfo=timezone.utc),
+        rewatch_requested_at=datetime(2026, 4, 17, 12, 0, tzinfo=UTC),
         updated_at=None,
     )
 
@@ -103,7 +103,7 @@ def test_clear_watchlist_rewatch_request_keeps_flag_for_older_watch(monkeypatch)
             "user-1",
             "media-1",
             reason="watched",
-            watched_at=datetime(2026, 4, 17, 11, 0, tzinfo=timezone.utc),
+            watched_at=datetime(2026, 4, 17, 11, 0, tzinfo=UTC),
         )
     )
 
@@ -236,7 +236,7 @@ def test_resolve_existing_dropped_item_restores_to_added_without_auto_evaluation
             media_item=media_item,
             media_type="tv",
             source="manual",
-            now=datetime(2026, 4, 17, tzinfo=timezone.utc),
+            now=datetime(2026, 4, 17, tzinfo=UTC),
             event_raw={},
             enqueue_sync=False,
         )
@@ -628,7 +628,7 @@ async def test_list_watchlist_items_hides_dropped_show_with_watch_progress() -> 
                 id="w-1",
                 user_id="user-1",
                 episode_item_id="ep-1",
-                watched_at=datetime(2024, 2, 1, tzinfo=timezone.utc),
+                watched_at=datetime(2024, 2, 1, tzinfo=UTC),
             )
         )
         db.add(

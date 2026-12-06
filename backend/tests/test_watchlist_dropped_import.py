@@ -9,7 +9,7 @@ Covers:
 """
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -34,7 +34,7 @@ from librarysync.jobs.watchlist_pipeline import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-NOW = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 7, 18, 10, 0, tzinfo=UTC)
 
 
 def _trakt_hidden_entry(trakt_id: int = 203632, tmdb_id: int = 1399) -> dict:

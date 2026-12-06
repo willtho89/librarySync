@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
@@ -37,7 +37,7 @@ WATCH_EVENTS = {"stop", "played", "unplayed"}
 
 
 def utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def digest(value: str) -> str:
@@ -125,7 +125,7 @@ async def process_receipt(db: AsyncSession, receipt: WatchStateReceipt, *, stric
     else:
         receipt.status = "applied"
     receipt.error = next((row.get("reason") for row in outcomes if row.get("reason")), None)
-    receipt.processed_at = datetime.now(timezone.utc)
+    receipt.processed_at = datetime.now(UTC)
 
 
 async def _episode(db: AsyncSession, media: MediaItem | None, body: dict) -> EpisodeItem | None:
@@ -194,7 +194,7 @@ async def _write_entry(db, user_id, category, media, episode, body):
             .order_by(WatchStateEntry.occurred_at.desc())
             .limit(1)
         )
-    at = datetime.fromtimestamp(body["at"], timezone.utc)
+    at = datetime.fromtimestamp(body["at"], UTC)
     if entry and utc(entry.occurred_at) > at:
         return None
     if entry is None:
@@ -240,7 +240,7 @@ async def apply_event(db: AsyncSession, user_id: str, media_type: str, body: dic
     media = await _resolve_media(db, media_type, body)
     episode = await _episode(db, media, body)
     name = body["event"]
-    at = datetime.fromtimestamp(body["at"], timezone.utc)
+    at = datetime.fromtimestamp(body["at"], UTC)
     if name in {"watchlisted", "unwatchlisted"}:
         category = "watchlist"
     elif name in {"dropped", "undropped"}:

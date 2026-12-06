@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib import metadata
 from typing import Any, Literal
 
@@ -325,7 +325,7 @@ async def _build_watchlist_query(
     is_show_catalog = normalized_media_type in {"tv", "anime", "series"}
     if statuses:
         if is_show_catalog:
-            now_date = datetime.now(timezone.utc).date()
+            now_date = datetime.now(UTC).date()
             query, status_clauses = apply_show_status_filter(
                 query,
                 user_id=user_id,
@@ -349,7 +349,7 @@ async def _build_in_progress_query(
     catalog: dict | None,
     search: str | None,
 ):
-    now_date = datetime.now(timezone.utc).date()
+    now_date = datetime.now(UTC).date()
     progress_subq = build_show_progress_subquery(user_id, now_date)
     query = (
         select(MediaItem)
@@ -416,7 +416,7 @@ async def _build_external_catalog_query(
     )
     filters = normalize_external_filters(catalog.filters)
     if not filters.get("show_watched", False):
-        now_date = datetime.now(timezone.utc).date()
+        now_date = datetime.now(UTC).date()
         progress_subq = build_show_progress_subquery(user_id, now_date)
         query = query.outerjoin(progress_subq, progress_subq.c.media_item_id == MediaItem.id)
         directly_watched_exists = (

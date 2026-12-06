@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
@@ -188,7 +188,7 @@ async def events(
             }
         )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for entry in import_history:
         occurred_at = entry.get("completed_at") or entry.get("started_at") or entry.get("requested_at") or now
         merge_payload = {
@@ -326,7 +326,7 @@ async def status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     system_result = await db.execute(
         select(Integration).where(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -73,7 +73,7 @@ async def ensure_watchlist_source(
         source.name = name
         updated = True
     if updated:
-        source.updated_at = datetime.now(timezone.utc)
+        source.updated_at = datetime.now(UTC)
     return source
 
 
@@ -165,7 +165,7 @@ async def remove_watchlist_source(
     now: datetime | None = None,
 ) -> int:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     result = await db.execute(select(WatchlistSourceItem).where(WatchlistSourceItem.source_id == source.id))
     items = result.scalars().all()
     if not items:
@@ -210,7 +210,7 @@ async def upsert_watchlist_source_item(
     now: datetime | None = None,
 ) -> WatchlistSourceItem:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     for pending in db.new:
         if not isinstance(pending, WatchlistSourceItem):
             continue

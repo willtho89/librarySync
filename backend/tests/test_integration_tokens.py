@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,8 +13,8 @@ from librarysync.db.models import Base, Integration, IntegrationSecret, User
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-PAST = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-FUTURE = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+PAST = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+FUTURE = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +53,7 @@ def _client(access_token: str = "new-access", refresh_token: str = "new-refresh"
     token = TraktToken(
         access_token=access_token,
         refresh_token=refresh_token,
-        expires_at=datetime.now(timezone.utc) + timedelta(days=90),
+        expires_at=datetime.now(UTC) + timedelta(days=90),
         scope=None,
         token_type="bearer",
     )

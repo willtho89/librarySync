@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select, text
@@ -46,7 +46,7 @@ async def get_up_next(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    now_date = datetime.now(timezone.utc).date()
+    now_date = datetime.now(UTC).date()
     last_watched_subq = (
         select(
             EpisodeItem.show_media_item_id.label("media_item_id"),
@@ -253,7 +253,7 @@ async def get_dashboard_stats(
         }
 
     # Calculate activity statistics
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     seven_days_ago = now - timedelta(days=7)
     thirty_days_ago = now - timedelta(days=30)
 

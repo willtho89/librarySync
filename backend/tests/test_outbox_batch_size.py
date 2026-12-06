@@ -2,7 +2,7 @@
 
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -214,7 +214,7 @@ def _create_mock_job(idx: int):
     job.user_id = "test_user"
     job.target_provider = "trakt"
     job.job_type = "push_watched"
-    job.created_at = datetime.now(timezone.utc)
+    job.created_at = datetime.now(UTC)
     job.status = "pending"
     job.payload = {}
     return job

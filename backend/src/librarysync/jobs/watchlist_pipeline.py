@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,7 +53,7 @@ async def process_watchlist_candidates(
     if not candidate_list:
         return 0
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     candidate_entries: list[tuple[WatchlistCandidate, str]] = []
     entry_keys: list[str] = []
     for candidate in candidate_list:
@@ -139,7 +139,7 @@ async def process_dropped_candidates(
     """
     candidate_list = [candidate for candidate in candidates if candidate.ids]
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     seen: set[str] = set()
     marked = 0
     seen_item_ids: list[str] = []

@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from librarysync.db.models import WatchEvent
 
-T = TypeVar("T")
 
-
-def chunked(values: Iterable[T], size: int) -> Iterable[list[T]]:
+def chunked[T](values: Iterable[T], size: int) -> Iterable[list[T]]:
     batch: list[T] = []
     for value in values:
         batch.append(value)

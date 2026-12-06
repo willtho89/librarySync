@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -666,7 +666,7 @@ async def _release_claimed_jobs(db: AsyncSession, jobs: list[OutboxJob]) -> None
     """Hand unprocessed claimed jobs back to the queue during shutdown."""
     if not jobs:
         return
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for job in jobs:
         await _requeue_job(db, job, now, run_after=None, last_error=job.last_error)
     await db.commit()
@@ -757,7 +757,7 @@ def _mixed_provider_limits(limit: int, providers: tuple[str, ...]) -> dict[str, 
 async def _process_job_batch(db: AsyncSession, jobs: list[OutboxJob]) -> None:
     if not jobs:
         return
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # Locks the batch's watches until the commit below (see _lock_live_watches).
     existing = await _lock_live_watches(db, jobs)
     live_jobs: list[OutboxJob] = []
@@ -847,7 +847,7 @@ async def _deliver_batch(db: AsyncSession, jobs: list[OutboxJob]) -> int | None:
 
 
 async def _claim_jobs(db: AsyncSession, limit: int) -> list[OutboxJob]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with db.begin():
         if limit <= 0:
             return []
@@ -905,7 +905,7 @@ async def _lock_fair_batch(db: AsyncSession, filters: list[Any], limit: int) -> 
 
 
 async def _process_job(db: AsyncSession, job: OutboxJob) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # Locks the watch until this job's commit (see _lock_live_watches).
     if _pushes_missing_watch(job, await _lock_live_watches(db, [job])):
         _retire_for_deleted_watch(job, now)
@@ -1978,7 +1978,7 @@ async def _deliver_publicmetadb_watch(db: AsyncSession, job: OutboxJob) -> tuple
 
 def _parse_publicmetadb_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
@@ -1998,9 +1998,9 @@ def _extract_publicmetadb_watched_at(item: dict[str, object]) -> datetime | None
 
 
 def _same_utc_day(left: datetime, right: datetime) -> bool:
-    left_utc = left if left.tzinfo else left.replace(tzinfo=timezone.utc)
-    right_utc = right if right.tzinfo else right.replace(tzinfo=timezone.utc)
-    return left_utc.astimezone(timezone.utc).date() == right_utc.astimezone(timezone.utc).date()
+    left_utc = left if left.tzinfo else left.replace(tzinfo=UTC)
+    right_utc = right if right.tzinfo else right.replace(tzinfo=UTC)
+    return left_utc.astimezone(UTC).date() == right_utc.astimezone(UTC).date()
 
 
 async def _find_publicmetadb_watched_for_retry(
@@ -2335,7 +2335,7 @@ async def _deliver_stremio_remove(db: AsyncSession, job: OutboxJob) -> tuple[int
                 auth_key,
                 job.user_id,
                 payload,
-                datetime.now(timezone.utc),
+                datetime.now(UTC),
                 allow_empty=True,
             )
         except StremioError as exc:
@@ -2522,7 +2522,7 @@ def _build_stremio_remove_change(payload: dict[str, object]) -> dict[str, object
         raise ValueError("Stremio sync requires item_id")
     media_type = _coerce_str(payload.get("media_type")) or "movie"
     stremio_type = "series" if media_type in {"tv", "series"} else "movie"
-    timestamp = _format_stremio_datetime(datetime.now(timezone.utc))
+    timestamp = _format_stremio_datetime(datetime.now(UTC))
     return {
         "_id": item_id,
         "type": stremio_type,
@@ -2611,7 +2611,7 @@ def _parse_stremio_datetime(value: object) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, (int, float)):
         return _parse_stremio_timestamp(float(value))
     if isinstance(value, str):
@@ -2629,14 +2629,14 @@ def _parse_stremio_datetime(value: object) -> datetime | None:
             parsed = datetime.fromisoformat(cleaned)
         except ValueError:
             return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return None
 
 
 def _parse_stremio_timestamp(value: float) -> datetime:
     if value > 10_000_000_000:
         value /= 1000.0
-    return datetime.fromtimestamp(value, tz=timezone.utc)
+    return datetime.fromtimestamp(value, tz=UTC)
 
 
 def _select_stremio_ctime(existing_item: dict[str, object] | None, fallback: str) -> str:
@@ -3135,7 +3135,7 @@ async def _resolve_trakt_history_match(
 
 def _day_bounds(value: datetime) -> tuple[datetime, datetime]:
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     start_at = value.replace(hour=0, minute=0, second=0, microsecond=0)
     end_at = start_at + timedelta(days=1)
     return start_at, end_at
@@ -3219,7 +3219,7 @@ def _ids_match(left: dict[str, object], right: dict[str, object]) -> bool:
 
 def _parse_trakt_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
@@ -3231,7 +3231,7 @@ def _parse_trakt_datetime(value: object) -> datetime | None:
         parsed = datetime.fromisoformat(cleaned)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _parse_trakt_page_count(headers: dict[str, str]) -> int | None:
@@ -3252,7 +3252,7 @@ async def _sync_local_watched_at(db: AsyncSession, payload: dict[str, object], w
     if not watched:
         return
     if watched_at.tzinfo is None:
-        watched_at = watched_at.replace(tzinfo=timezone.utc)
+        watched_at = watched_at.replace(tzinfo=UTC)
     if watched.watched_at != watched_at:
         watched.watched_at = watched_at
         db.add(watched)
@@ -3395,16 +3395,16 @@ def _parse_datetime(value: object) -> datetime:
             parsed = None
         if parsed:
             if parsed.tzinfo is None:
-                return parsed.replace(tzinfo=timezone.utc)
+                return parsed.replace(tzinfo=UTC)
             return parsed
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _parse_optional_datetime(value: object) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, str):
         cleaned = value.strip()
         if not cleaned:
@@ -3413,14 +3413,14 @@ def _parse_optional_datetime(value: object) -> datetime | None:
             parsed = datetime.fromisoformat(cleaned)
         except ValueError:
             return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return None
 
 
 def _format_stremio_datetime(value: datetime) -> str:
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    utc_value = value.astimezone(timezone.utc)
+        value = value.replace(tzinfo=UTC)
+    utc_value = value.astimezone(UTC)
     return utc_value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 

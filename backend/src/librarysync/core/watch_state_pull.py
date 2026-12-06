@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -81,7 +81,7 @@ async def _build_complete_snapshot(db: AsyncSession, user_id: str) -> dict[str, 
         state = watched_entries.get(episode.id if episode else media.id)
         if state and state.payload["event"] == "unplayed" and utc(watched.watched_at) <= utc(state.occurred_at):
             continue
-        at = int(watched.watched_at.replace(tzinfo=timezone.utc).timestamp())
+        at = int(watched.watched_at.replace(tzinfo=UTC).timestamp())
         row = {
             "type": "series" if episode else "movie",
             "metaId": meta_id,
@@ -228,7 +228,7 @@ async def _version(db: AsyncSession, user_id: str) -> str:
     revision = await db.scalar(select(WatchStateRevision.revision).where(WatchStateRevision.user_id == user_id)) or 0
     catalog = await db.scalar(select(WatchStateCatalogRevision.revision).where(WatchStateCatalogRevision.id == 1)) or 0
     # Date-based episode availability changes even when no row is written.
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
     return hashlib.sha256(f"v2|{user_id}|{revision}|{catalog}|{today}".encode()).hexdigest()
 
 
@@ -264,7 +264,7 @@ async def build_watch_state(
             db.add(snapshot)
         snapshot.version = version
         snapshot.payload = payload
-        snapshot.built_at = datetime.now(timezone.utc)
+        snapshot.built_at = datetime.now(UTC)
         await db.flush()
     payload = copy.deepcopy(snapshot.payload)
     items = {row["videoId"]: row for row in payload["items"]}
@@ -312,5 +312,5 @@ async def build_watch_state(
     if since != version:
         response.update({key: payload[key] for key in ("watched", "watchlist", "ratings")})
     if mark_pulled:
-        snapshot.last_pulled_at = datetime.now(timezone.utc)
+        snapshot.last_pulled_at = datetime.now(UTC)
     return response

@@ -6,7 +6,7 @@ import json
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -64,23 +64,23 @@ def parse_expires_at(value: object) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        return datetime.fromtimestamp(float(value), tz=UTC)
     if isinstance(value, str):
         cleaned = value.strip()
         if not cleaned:
             return None
         if cleaned.isdigit():
             try:
-                return datetime.fromtimestamp(float(cleaned), tz=timezone.utc)
+                return datetime.fromtimestamp(float(cleaned), tz=UTC)
             except ValueError:
                 return None
         try:
             if cleaned.endswith("Z"):
                 cleaned = f"{cleaned[:-1]}+00:00"
             parsed = datetime.fromisoformat(cleaned)
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         except ValueError:
             return None
     return None
@@ -89,7 +89,7 @@ def parse_expires_at(value: object) -> datetime | None:
 def is_token_expired(expires_at: datetime | None, skew_seconds: int = 60) -> bool:
     if expires_at is None:
         return True
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return expires_at <= (now + timedelta(seconds=skew_seconds))
 
 
@@ -102,9 +102,9 @@ def normalize_token_payload(payload: Mapping[str, Any]) -> TraktToken:
     expires_in = payload.get("expires_in")
     expires_at: datetime | None = None
     if isinstance(created_at, (int, float)) and isinstance(expires_in, (int, float)):
-        expires_at = datetime.fromtimestamp(float(created_at) + float(expires_in), tz=timezone.utc)
+        expires_at = datetime.fromtimestamp(float(created_at) + float(expires_in), tz=UTC)
     elif isinstance(expires_in, (int, float)):
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=float(expires_in))
+        expires_at = datetime.now(UTC) + timedelta(seconds=float(expires_in))
     scope = payload.get("scope")
     token_type = payload.get("token_type")
     return TraktToken(
@@ -256,7 +256,7 @@ class TraktClient:
         max_pages: int | None = 10,
     ) -> list[dict[str, Any]]:
         if start_at is None and days is not None:
-            start_at = datetime.now(timezone.utc) - timedelta(days=days)
+            start_at = datetime.now(UTC) - timedelta(days=days)
         entries: list[dict[str, Any]] = []
         page = 1
         while max_pages is None or page <= max_pages:

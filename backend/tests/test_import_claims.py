@@ -1,7 +1,7 @@
 """Claiming quick-import and import-all runs against a real (SQLite) database."""
 
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -19,7 +19,7 @@ from librarysync.db.models import Base, Integration, User
 from librarysync.jobs import imports
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 
 
 @pytest_asyncio.fixture

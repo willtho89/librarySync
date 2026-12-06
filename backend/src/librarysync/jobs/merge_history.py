@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +55,7 @@ MERGE_PENDING_RETRY_DELAY = timedelta(minutes=10)
 
 async def enqueue_merge_history(db: AsyncSession, now: datetime | None = None) -> None:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     result = await db.execute(select(ScheduledJob).where(ScheduledJob.name == MERGE_PENDING_JOB).with_for_update())
     job = result.scalars().first()
     if not job:
@@ -336,7 +336,7 @@ def _prefer_precise_time(current: datetime, candidate: datetime) -> datetime:
 
 def _is_midnight(value: datetime) -> bool:
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     return value.time().hour == 0 and value.time().minute == 0 and value.time().second == 0
 
 
@@ -473,7 +473,7 @@ async def run_merge_history(db: AsyncSession, job: ScheduledJob) -> int:
     result = await db.execute(select(Integration).where(Integration.provider == IMPORT_ALL_PROVIDER))
     integrations = result.scalars().all()
     total = 0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for integration in integrations:
         config = dict(integration.config or {})
         if not merge_pending(config):

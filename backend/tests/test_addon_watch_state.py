@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -85,7 +85,7 @@ async def run_backfill(
     scheduled_job=None,
 ):
     monkeypatch.setattr(metadata_backfill, "extend_scheduled_job", AsyncMock())
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # SQLite reads timestamps back without a time zone, so the bucket stays loaded for the limiter to reuse.
     bucket = await db.scalar(
         select(RateLimitBucket).where(RateLimitBucket.user_id == "user-one", RateLimitBucket.provider == "tmdb")
@@ -111,7 +111,7 @@ async def run_backfill(
 
 
 def tmdb_bucket(tokens):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return RateLimitBucket(user_id="user-one", provider="tmdb", tokens=tokens, last_refill_at=now)
 
 
@@ -218,7 +218,7 @@ async def test_completed_watch_retry_and_pipeline(context):
     assert await db.scalar(select(func.count()).select_from(WatchEvent)) == 1
     watched = await db.scalar(select(WatchedItem))
     assert watched.source == "aiostreams"
-    assert watched.watched_at.replace(tzinfo=timezone.utc).timestamp() == AT
+    assert watched.watched_at.replace(tzinfo=UTC).timestamp() == AT
     job = await db.scalar(select(OutboxJob))
     assert job.target_provider == "internal"
     assert job.job_type == "new_item_added"
@@ -258,7 +258,7 @@ async def test_unplayed_user_isolation_retries_and_changed_version(context, monk
     url = f"{BASE}/watch_state/push/movie/tt0111161.json"
     await client.post(url, json=movie_event())
     media = await db.scalar(select(MediaItem))
-    db.add(WatchedItem(user_id="user-two", media_item_id=media.id, watched_at=datetime.fromtimestamp(AT, timezone.utc)))
+    db.add(WatchedItem(user_id="user-two", media_item_id=media.id, watched_at=datetime.fromtimestamp(AT, UTC)))
     await db.commit()
     before = (await client.get(f"{BASE}/watch_state/pull.json")).json()
     for _ in range(2):
@@ -287,7 +287,7 @@ async def test_pull_full_history_and_version_gate(context):
     following = EpisodeItem(show_media_item_id=series.id, season_number=3, episode_number=8, air_date=date(2020, 1, 2))
     db.add_all([first, following])
     await db.flush()
-    at = datetime.fromtimestamp(AT, timezone.utc)
+    at = datetime.fromtimestamp(AT, UTC)
     db.add_all(
         [
             WatchedItem(user_id="user-one", media_item_id=movie.id, watched_at=at, source="trakt"),
@@ -655,7 +655,7 @@ async def test_anime_lookup_that_cannot_ask_any_provider_makes_no_request(contex
     anilist.find_by_external_id.assert_not_awaited()
     anilist.search.assert_not_awaited()
     assert outcome.requests == 0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     assert metadata_enrichment.settle_metadata_lookup(media, outcome, now) == "not_attempted"
     assert metadata_enrichment.LOOKUP_MISS_KEY not in media.raw
 
@@ -687,7 +687,7 @@ async def test_lookups_charge_each_provider_owner_for_every_request(context, mon
 async def test_rate_limiter_takes_one_token_per_request(context):
     _, db, _ = context
     limiter = rate_limiter.RateLimiter({"tmdb": rate_limiter.RateLimitConfig(capacity=10.0, refill_per_second=0.01)})
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     bucket = tmdb_bucket(2.0)
     db.add(bucket)
     await db.commit()
@@ -881,7 +881,7 @@ async def test_episode_refresh_resumes_across_budget_windows(context, monkeypatc
 
     for window in range(windows):
         bucket.tokens = float(capacity)
-        bucket.last_refill_at = datetime.now(timezone.utc)
+        bucket.last_refill_at = datetime.now(UTC)
         start = len(sent)
         if window == 0:
             await watchlist.backfill_show_episodes(db, "user-two", show, provider_override=real_tmdb())
@@ -922,7 +922,7 @@ async def test_episode_backfill_resumes_before_a_lower_id_consumes_the_budget(co
     db.add(WatchlistItem(user_id="user-one", media_item_id=earlier.id, type="movie", source="trakt"))
     await db.commit()
     bucket.tokens = 2.0
-    bucket.last_refill_at = datetime.now(timezone.utc)
+    bucket.last_refill_at = datetime.now(UTC)
     await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
 
     assert await db.scalar(select(EpisodeItem.season_number).where(EpisodeItem.show_media_item_id == show.id)) == 1
@@ -961,7 +961,7 @@ async def test_unavailable_seasons_do_not_monopolize_later_windows(context, monk
     monkeypatch.setattr(tmdb, "get_http_client", client)
     for _ in range(len(seasons) + 1):
         bucket.tokens = 2.0
-        bucket.last_refill_at = datetime.now(timezone.utc)
+        bucket.last_refill_at = datetime.now(UTC)
         await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
 
     assert sent == [*(f"/3/tv/1396/season/{season}" for season in seasons), "/3/movie/11"]
@@ -1003,12 +1003,12 @@ async def test_expired_episode_retries_yield_to_untried_seasons_and_posters(cont
     monkeypatch.setattr(tmdb, "get_http_client", client)
     for _ in range(5):
         checkpoint = show.raw[watchlist.EPISODE_BACKFILL_KEY]
-        retry_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        retry_at = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
         # Simulate the worst cadence: all previous retry timers have expired by the next run.
         retries = dict.fromkeys(checkpoint.get("season_retry_at", {}), retry_at)
         show.raw = {watchlist.EPISODE_BACKFILL_KEY: {**checkpoint, "season_retry_at": retries, "retry_at": retry_at}}
         bucket.tokens = 2.0
-        bucket.last_refill_at = datetime.now(timezone.utc)
+        bucket.last_refill_at = datetime.now(UTC)
         await db.commit()
         await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True)
 
@@ -1017,7 +1017,7 @@ async def test_expired_episode_retries_yield_to_untried_seasons_and_posters(cont
     assert film.poster_url and film.poster_url.endswith("/11.jpg")
 
     # Once fresh work is done the least recently tried season gets the next turn.
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     retry_at = {str(season): (now - timedelta(seconds=age)).isoformat() for season, age in [(7, 1), (8, 2), (9, 3)]}
     show.raw = {
         watchlist.EPISODE_BACKFILL_KEY: {
@@ -1040,7 +1040,7 @@ async def test_backfill_alternates_priority_when_one_lookup_uses_the_whole_budge
     tmdb_limited_to(monkeypatch, 2.0)
     bucket = tmdb_bucket(2.0)
     job = ScheduledJob(name=metadata_backfill.METADATA_BACKFILL_JOB)
-    retry_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    retry_at = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
     show = MediaItem(
         media_type="tv",
         title="Fictional Series",
@@ -1074,7 +1074,7 @@ async def test_backfill_alternates_priority_when_one_lookup_uses_the_whole_budge
     monkeypatch.setattr(tmdb, "get_http_client", client)
     for _ in range(2):
         bucket.tokens = 2.0
-        bucket.last_refill_at = datetime.now(timezone.utc)
+        bucket.last_refill_at = datetime.now(UTC)
         await db.commit()
         await run_backfill(db, monkeypatch, real_tmdb(), batch_size=1, tmdb_required=True, scheduled_job=job)
 
@@ -1109,11 +1109,11 @@ async def test_provider_429_requeues_the_lookup_without_an_attempt(context, monk
         return provider if name == "tmdb" else None
 
     monkeypatch.setattr(metadata_enrichment.MetadataProviderService, "load_provider", load_provider)
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
     await process_outbox._process_job(db, job)
     assert provider.get_details.await_count + provider.find_by_external_id.await_count == 1
     assert (job.status, job.attempts) == ("failed_retryable", 0)
-    run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=timezone.utc)
+    run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=UTC)
     assert timedelta(seconds=seconds - 5) <= run_after - before <= timedelta(seconds=seconds + 5)
 
 
@@ -1125,7 +1125,7 @@ def status_error(status, headers=None):
 
 def test_provider_errors_are_classified_by_status():
     provider = tmdb_provider()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     limited = metadata_enrichment.LookupOutcome()
     limited.fail(provider, status_error(429, {"Retry-After": "120"}))
     assert now + timedelta(seconds=110) < limited.retry_at < now + timedelta(seconds=130)
@@ -1152,7 +1152,7 @@ async def test_anilist_rate_limit_keeps_its_retry_after(monkeypatch):
         await provider.search("Frieren", "anime")
     outcome = metadata_enrichment.LookupOutcome()
     outcome.fail(provider, raised.value)
-    assert outcome.retry_at > datetime.now(timezone.utc) + timedelta(seconds=25)
+    assert outcome.retry_at > datetime.now(UTC) + timedelta(seconds=25)
     assert outcome.failed == []
 
 
@@ -1168,7 +1168,7 @@ async def test_title_the_provider_does_not_know_is_a_confirmed_miss(context):
     await enrich_watched_metadata(
         db, "user-one", media, None, provider_overrides={"tmdb": provider}, use_overrides_only=True, outcome=outcome
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     assert metadata_enrichment.settle_metadata_lookup(media, outcome, now) == "missed"
     assert media.raw[metadata_enrichment.LOOKUP_MISS_KEY] == now.isoformat()
     # A miss already in its cooldown is not rewritten, so the shared catalog is not rebuilt for nothing.
@@ -1221,12 +1221,12 @@ async def test_throttled_lookup_is_requeued_without_an_attempt(context, monkeypa
     client, db, _ = context
     await client.post(f"{BASE}/watch_state/push/movie/tt0111161.json", json=movie_event("watchlisted"))
     job = await db.scalar(select(OutboxJob).where(OutboxJob.job_type == "metadata_update"))
-    retry_at = datetime.now(timezone.utc) + timedelta(hours=2)
+    retry_at = datetime.now(UTC) + timedelta(hours=2)
     monkeypatch.setattr(watch_pipeline, "enrich_watched_metadata", fake_enrich(requests=1, retry_at=retry_at))
     await process_outbox._process_job(db, job)
     assert (job.status, job.attempts) == ("failed_retryable", 0)
-    run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=timezone.utc)
-    assert run_after > datetime.now(timezone.utc) + timedelta(minutes=115)
+    run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=UTC)
+    assert run_after > datetime.now(UTC) + timedelta(minutes=115)
     assert (await db.scalar(select(MediaItem))).metadata_refreshed_at is None
 
 
@@ -1245,7 +1245,7 @@ async def test_provider_errors_and_budget_are_recorded_in_the_outcome(context, m
     assert (outcome.requests, outcome.failed, media.title) == (1, ["tmdb: timed out"], "tt0111161")
 
     provider.get_details.reset_mock()
-    retry_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    retry_at = datetime.now(UTC) + timedelta(minutes=1)
     refuse = AsyncMock(return_value=SimpleNamespace(allowed=False, retry_at=retry_at))
     monkeypatch.setattr(metadata_enrichment.RATE_LIMITER, "try_acquire", refuse)
     budgeted = metadata_enrichment.LookupOutcome(budgeted=True)
@@ -1294,7 +1294,7 @@ async def test_requeueing_a_waiting_lookup_keeps_its_backoff(context):
         job = await watch_pipeline.enqueue_metadata_update_job(db, "user-one", media.id)
         assert await watch_pipeline.enqueue_metadata_update_job(db, "user-one", media.id) is job
     await db.commit()
-    run_after = datetime.now(timezone.utc) + timedelta(minutes=30)
+    run_after = datetime.now(UTC) + timedelta(minutes=30)
     job.status, job.run_after, job.last_error = "failed_retryable", run_after, "tmdb: timed out"
     await db.commit()
     assert await watch_pipeline.enqueue_metadata_update_job(db, "user-one", media.id) is job
@@ -1446,7 +1446,7 @@ async def test_backfill_treats_the_placeholder_title_itself_as_missing(context, 
     media.runtime_in_seconds = 3600
     media.release_date = date(2026, 1, 1)
     if recent_miss:
-        media.raw = {**media.raw, metadata_enrichment.LOOKUP_MISS_KEY: datetime.now(timezone.utc).isoformat()}
+        media.raw = {**media.raw, metadata_enrichment.LOOKUP_MISS_KEY: datetime.now(UTC).isoformat()}
     db.add(media)
     await db.commit()
     provider = tmdb_provider()
@@ -1473,7 +1473,7 @@ async def test_backfill_skips_watched_placeholders_with_a_recent_miss(context, m
     client, db, _ = context
     await client.post(f"{BASE}/watch_state/push/movie/tt0111161.json", json=movie_event())
     media = await db.scalar(select(MediaItem))
-    media.raw = {**media.raw, metadata_enrichment.LOOKUP_MISS_KEY: datetime.now(timezone.utc).isoformat()}
+    media.raw = {**media.raw, metadata_enrichment.LOOKUP_MISS_KEY: datetime.now(UTC).isoformat()}
     await db.commit()
     provider = tmdb_provider()
     await run_backfill(db, monkeypatch, provider)
@@ -1754,7 +1754,7 @@ async def test_irrelevant_external_id_never_becomes_a_poster_miss(context, monke
 
     assert sent == []
     assert outcome.requests == 0
-    assert metadata_enrichment.settle_metadata_lookup(media, outcome, datetime.now(timezone.utc)) == "not_attempted"
+    assert metadata_enrichment.settle_metadata_lookup(media, outcome, datetime.now(UTC)) == "not_attempted"
 
 
 @pytest.mark.asyncio
@@ -1908,7 +1908,7 @@ def test_admin_merge_does_not_carry_a_lookup_miss_over():
 async def test_backfill_poster_lookup_leaves_throttled_titles_unrecorded(context, monkeypatch):
     _, db, _ = context
     await add_posterless_watchlist_titles(db, 2)
-    retry_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    retry_at = datetime.now(UTC) + timedelta(minutes=1)
     monkeypatch.setattr(
         metadata_enrichment.RATE_LIMITER,
         "try_acquire",

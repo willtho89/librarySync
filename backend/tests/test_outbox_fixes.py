@@ -1,5 +1,5 @@
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -126,7 +126,7 @@ class TestTraktUpdateHistoryFallback:
                 new=AsyncMock(
                     return_value=(
                         "trakt-history-123",
-                        datetime(2026, 4, 10, 20, 0, tzinfo=timezone.utc),
+                        datetime(2026, 4, 10, 20, 0, tzinfo=UTC),
                     )
                 ),
             ),

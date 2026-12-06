@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +31,7 @@ async def claim_scheduled_job(
     now: datetime | None = None,
 ) -> ScheduledJob | None:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     async with db.begin():
         result = await db.execute(select(ScheduledJob).where(ScheduledJob.name == name).with_for_update())
         job = result.scalars().first()
@@ -58,7 +58,7 @@ async def complete_scheduled_job(
     now: datetime | None = None,
 ) -> None:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     if not await _owns_lease(db, job):
         await db.commit()
         return
@@ -78,7 +78,7 @@ async def extend_scheduled_job(
 ) -> bool:
     """Extend the lease; returns False when another worker has taken the job over."""
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     if not await _owns_lease(db, job):
         await db.commit()
         return False
@@ -95,7 +95,7 @@ async def release_scheduled_job(
     now: datetime | None = None,
 ) -> None:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     if not await _owns_lease(db, job):
         await db.commit()
         return

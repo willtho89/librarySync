@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -434,7 +434,7 @@ async def import_watchlist_source(
     if not secret_data or not has_required_trakt_fields(secret_data):
         raise ValueError("Trakt credentials are incomplete")
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
     client = TraktClient(
         client_id=settings.trakt_client_id,
@@ -1222,6 +1222,6 @@ def _parse_datetime(value: object) -> datetime | None:
         parsed = None
     if parsed:
         if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
+            return parsed.replace(tzinfo=UTC)
         return parsed
     return None

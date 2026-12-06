@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -312,11 +312,11 @@ def _extract_activity_timestamp(payload: dict[str, Any] | None) -> datetime | No
 
 def _parse_date_value(value: object) -> date | None:
     if isinstance(value, datetime):
-        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).date()
+        return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(UTC).date()
     if isinstance(value, date):
         return value
     parsed = parse_datetime(value)
-    return parsed.astimezone(timezone.utc).date() if parsed else None
+    return parsed.astimezone(UTC).date() if parsed else None
 
 
 def _extract_activity_block_timestamp(payload: dict[str, Any] | None, key: str) -> datetime | None:
@@ -674,7 +674,7 @@ async def import_watchlist_source(
     if not secret_data or not has_required_simkl_fields(secret_data):
         raise ValueError("SIMKL credentials are incomplete")
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
     client = SimklClient(
         client_id=settings.simkl_client_id,
@@ -1871,15 +1871,15 @@ def _parse_datetime(value: object) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        return datetime.fromtimestamp(float(value), tz=UTC)
     if isinstance(value, str):
         cleaned = value.strip()
         if not cleaned:
             return None
         if cleaned.isdigit():
-            return datetime.fromtimestamp(float(cleaned), tz=timezone.utc)
+            return datetime.fromtimestamp(float(cleaned), tz=UTC)
         try:
             if cleaned.endswith("Z"):
                 cleaned = f"{cleaned[:-1]}+00:00"
@@ -1888,6 +1888,6 @@ def _parse_datetime(value: object) -> datetime | None:
             parsed = None
         if parsed:
             if parsed.tzinfo is None:
-                return parsed.replace(tzinfo=timezone.utc)
+                return parsed.replace(tzinfo=UTC)
             return parsed
     return None

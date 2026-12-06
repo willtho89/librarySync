@@ -1,7 +1,7 @@
 """Outbox job lifecycle: dedupe keys, successors, stale recovery, attempt cap, shutdown."""
 
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -31,9 +31,7 @@ async def factory():
         await db.commit()
         # Watch pushes are only delivered while their watch exists.
         for watched_id in ("w1", "w2", "w3"):
-            db.add(
-                WatchedItem(id=watched_id, user_id=USER, media_item_id="movie", watched_at=datetime.now(timezone.utc))
-            )
+            db.add(WatchedItem(id=watched_id, user_id=USER, media_item_id="movie", watched_at=datetime.now(UTC)))
         await db.commit()
     yield session_factory
     await engine.dispose()
@@ -125,7 +123,7 @@ async def test_successor_is_not_claimed_while_predecessor_in_flight(factory):
     async with factory() as db:
         job = (await db.execute(select(OutboxJob))).scalars().one()
         job.status = "in_progress"
-        job.updated_at = datetime.now(timezone.utc)
+        job.updated_at = datetime.now(UTC)
         await db.commit()
     await _enqueue(factory, "push_rating", {"watched_item_id": "w1", "rating": 4.0})
 
@@ -155,7 +153,7 @@ async def test_stale_in_progress_jobs_are_recovered(factory):
     async with factory() as db:
         job = (await db.execute(select(OutboxJob))).scalars().one()
         job.status = "in_progress"
-        job.updated_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        job.updated_at = datetime.now(UTC) - timedelta(hours=2)
         await db.commit()
     deliver = AsyncMock(return_value=SimpleNamespace(response_code=201, external_id=None, resolved_rewatch=None))
 
@@ -255,8 +253,8 @@ async def test_provider_throttling_honors_retry_after_without_using_an_attempt(f
     job = (await _jobs(factory))[0]
     assert job.status == "failed_retryable"
     assert job.attempts == 0
-    run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=timezone.utc)
-    delay = (run_after - datetime.now(timezone.utc)).total_seconds()
+    run_after = job.run_after if job.run_after.tzinfo else job.run_after.replace(tzinfo=UTC)
+    delay = (run_after - datetime.now(UTC)).total_seconds()
     assert 100 < delay <= 120
 
 
@@ -264,7 +262,7 @@ async def test_provider_throttling_honors_retry_after_without_using_an_attempt(f
 async def test_rate_limited_batch_is_requeued_without_delivery(factory):
     for watched_id in ("w1", "w2"):
         await _enqueue(factory, "push_watched", {"watched_item_id": watched_id})
-    retry_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    retry_at = datetime.now(UTC) + timedelta(minutes=1)
     deliver_batch = AsyncMock()
 
     with (
@@ -341,7 +339,7 @@ async def test_deleting_a_watch_cancels_its_queued_pushes(factory):
 
 @pytest.mark.asyncio
 async def test_claims_interleave_users_instead_of_draining_one_backlog(factory):
-    base = datetime.now(timezone.utc) - timedelta(hours=1)
+    base = datetime.now(UTC) - timedelta(hours=1)
     async with factory() as db:
         db.add(User(id="user-2", username="two", password_hash="unused"))
         for index in range(10):

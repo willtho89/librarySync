@@ -4,7 +4,7 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 from sqlalchemy import func, select
@@ -129,7 +129,7 @@ async def enqueue_outbox_job(
     status: str = "pending",
 ) -> OutboxJob:
     dedupe_key = _build_outbox_dedupe_key(user_id, target_provider, job_type, payload)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if dedupe_key:
         result = await db.execute(
             select(OutboxJob).where(
@@ -356,7 +356,7 @@ async def cancel_queued_pushes(db: AsyncSession, user_id: str, watched_item_ids:
         conditions.append(OutboxJob.payload["watched_item_id"].as_string().in_(watched_item_ids))
     result = await db.execute(select(OutboxJob).where(*conditions))
     jobs = result.scalars().all()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for job in jobs:
         job.status = "superseded"
         job.dedupe_key = None
@@ -508,7 +508,7 @@ async def process_metadata_update_job(db: AsyncSession, job: OutboxJob) -> None:
     if media_item is None:
         if await db.scalar(select(MediaItem.id).where(MediaItem.id == str(media_item_id))):
             # Another worker holds the title. Try again once it is done.
-            raise MetadataLookupThrottled(datetime.now(timezone.utc) + LOCKED_TITLE_RETRY)
+            raise MetadataLookupThrottled(datetime.now(UTC) + LOCKED_TITLE_RETRY)
         return
     require_poster = payload.get("poster_lookup") is True
     eligible = needs_metadata_lookup if require_poster else needs_placeholder_lookup
@@ -517,7 +517,7 @@ async def process_metadata_update_job(db: AsyncSession, job: OutboxJob) -> None:
 
     outcome = LookupOutcome(budgeted=True)
     await enrich_watched_metadata(db, job.user_id, media_item, None, outcome=outcome)
-    result = settle_metadata_lookup(media_item, outcome, datetime.now(timezone.utc), require_poster=require_poster)
+    result = settle_metadata_lookup(media_item, outcome, datetime.now(UTC), require_poster=require_poster)
     if result == "throttled" and outcome.retry_at is not None:
         raise MetadataLookupThrottled(outcome.retry_at)
     if result == "failed":
@@ -782,7 +782,7 @@ class HistorySyncStrategy(SyncStrategy):
             self.provider,
             watched.id,
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         watch_status = "pending"
         if has_same_day_synced_watch and watched.rating is None:
             watch_status = "assumed_tracked"

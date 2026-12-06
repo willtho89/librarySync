@@ -2,7 +2,7 @@
 
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +19,7 @@ REPAIR = "fb3b3e7932d5"
 
 
 def _seed(connection) -> None:
-    watched_at = datetime(2026, 1, 10, 20, 0, tzinfo=timezone.utc)
+    watched_at = datetime(2026, 1, 10, 20, 0, tzinfo=UTC)
     connection.execute(insert(User).values(id="u", username="u", password_hash="x"))
     connection.execute(insert(MediaItem).values(id="show", media_type="tv", title="Show"))
     connection.execute(insert(MediaItem).values(id="other", media_type="tv", title="Other"))
