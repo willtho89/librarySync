@@ -770,6 +770,23 @@ def _extract_tmdb_id(payload: dict[str, Any]) -> str | None:
             tmdb_id = _normalize_tmdb_id(entry)
             if tmdb_id:
                 return tmdb_id
+    if isinstance(links, list):
+        for entry in links:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") != "tmdb":
+                continue
+            tmdb_id = _normalize_tmdb_id(entry.get("id") or entry.get("url"))
+            if tmdb_id:
+                return tmdb_id
+    external_ids = payload.get("externalIds") or payload.get("external_ids")
+    if isinstance(external_ids, list):
+        for entry in external_ids:
+            if not isinstance(entry, dict):
+                continue
+            tmdb_id = _normalize_tmdb_id(entry.get("id") or entry.get("value"))
+            if tmdb_id:
+                return tmdb_id
     return None
 
 
@@ -858,6 +875,12 @@ def _sanitize_film_payload(payload: dict[str, Any]) -> dict[str, Any]:
     links = payload.get("links")
     if isinstance(links, dict):
         keep["links"] = {key: value for key, value in links.items() if isinstance(value, (str, int))}
+    elif isinstance(links, list):
+        keep["links"] = [
+            {key: entry[key] for key in ("type", "id", "url") if isinstance(entry.get(key), (str, int))}
+            for entry in links
+            if isinstance(entry, dict)
+        ]
     return keep
 
 

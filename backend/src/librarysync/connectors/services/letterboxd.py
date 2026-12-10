@@ -588,6 +588,69 @@ class LetterboxdClient:
                 break
         return entries
 
+    async def fetch_watched(
+        self,
+        access_token: str,
+        member_id: str,
+        *,
+        cursor: str | None = None,
+        per_page: int = 100,
+    ) -> dict[str, Any]:
+        if not member_id:
+            raise LetterboxdError("Letterboxd watched list lookup requires member id")
+        params = {
+            "member": member_id,
+            "memberRelationship": "Watched",
+            "sort": "DateLatestFirst",
+            "perPage": str(per_page),
+        }
+        if cursor:
+            params["cursor"] = cursor
+        return await self._get_json("/films", access_token, params=params)
+
+    async def get_watched(
+        self,
+        access_token: str,
+        member_id: str,
+        *,
+        since: datetime | None = None,
+        per_page: int = 100,
+        max_pages: int = 100,
+    ) -> PagedEntries:
+        """Walk the watched list newest first; ``since`` stops at the first older item (inclusive).
+
+        ``truncated`` is set when ``max_pages`` is reached before the list ends.
+        """
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        payload = await self.fetch_watched(access_token, member_id, per_page=per_page)
+        entries = PagedEntries()
+        seen_ids: set[str] = set()
+        pages_fetched = 0
+        while True:
+            pages_fetched += 1
+            stopped = False
+            for item in _extract_watchlist_items(payload):
+                when_watched = extract_when_watched(extract_watched_relationship(item, member_id))
+                if since is not None and when_watched is not None and when_watched < since:
+                    stopped = True
+                    break
+                film_id = item.get("id")
+                if isinstance(film_id, str):
+                    if film_id in seen_ids:
+                        continue
+                    seen_ids.add(film_id)
+                entries.append(item)
+            if stopped:
+                return entries
+            cursor = _extract_next_cursor(payload)
+            if not cursor:
+                return entries
+            if pages_fetched >= max_pages:
+                entries.truncated = True
+                return entries
+            payload = await self.fetch_watched(access_token, member_id, cursor=cursor, per_page=per_page)
+
     async def fetch_watchlist(
         self,
         access_token: str,
@@ -1219,6 +1282,48 @@ def extract_watchlist_list_id(payload: Any) -> str | None:
 
 def extract_watchlist_list_id_from_lists(payload: Any) -> str | None:
     return _extract_watchlist_list_id_from_lists(payload)
+
+
+def extract_watched_relationship(item: Any, member_id: str | None = None) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    relationships = item.get("relationships")
+    if not isinstance(relationships, list):
+        return None
+    candidates: list[dict[str, Any]] = []
+    for rel in relationships:
+        if isinstance(rel, dict):
+            inner = rel.get("relationship")
+            if isinstance(inner, dict):
+                candidates.append(inner)
+    if not candidates:
+        return None
+    if member_id:
+        for rel in candidates:
+            if str(rel.get("memberId") or "") == str(member_id):
+                return rel
+    return candidates[0]
+
+
+def extract_when_watched(relationship: Any) -> datetime | None:
+    if not isinstance(relationship, dict):
+        return None
+    return _parse_datetime_value(relationship.get("whenWatched"))
+
+
+def extract_diary_entry_ids(relationship: Any) -> list[str]:
+    if not isinstance(relationship, dict):
+        return []
+    entries = relationship.get("diaryEntries")
+    if not isinstance(entries, list):
+        return []
+    return [str(entry) for entry in entries if entry is not None]
+
+
+def extract_rewatched(relationship: Any) -> bool:
+    if not isinstance(relationship, dict):
+        return False
+    return relationship.get("rewatched") is True
 
 
 def _extract_member_id(payload: Any) -> str | None:
