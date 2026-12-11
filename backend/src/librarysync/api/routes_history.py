@@ -14,6 +14,7 @@ from librarysync.core.catalog_ordering import (
     CatalogOrderDirection,
     apply_catalog_ordering,
 )
+from librarysync.core.integrations import clear_history_watermark
 from librarysync.core.next_episode import (
     SHOW_MEDIA_TYPES,
     episode_to_payload,
@@ -740,6 +741,9 @@ async def clear_watched_items(
     )
     rows = result.all()
     if not rows:
+        # No history to delete, but a stale watermark would block re-import; clear it.
+        if await clear_history_watermark(db, current_user.id):
+            await db.commit()
         return {"deleted": 0}
     # Wait for in-flight pushes before reading delivery state for removals.
     locked = await lock_watches_for_deletion(db, current_user.id)
@@ -790,6 +794,9 @@ async def clear_watched_items(
             ),
         )
     )
+    # History is now empty; clear each provider's watermark so the next import
+    # re-covers instead of skipping the wiped range.
+    await clear_history_watermark(db, current_user.id)
     await db.commit()
     return {"deleted": len(rows)}
 
@@ -818,6 +825,10 @@ async def clear_import_history(
     count = int(result.scalar_one() or 0)
     if count:
         await db.execute(delete(WatchEvent).where(*conditions))
+    # Resetting a provider's import history makes it re-importable; clear its
+    # watermark so the next import re-covers the range instead of skipping it.
+    watermark_cleared = await clear_history_watermark(db, current_user.id, provider)
+    if count or watermark_cleared:
         await db.commit()
     return {
         "deleted": count,

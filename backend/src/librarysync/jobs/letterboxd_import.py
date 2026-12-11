@@ -15,10 +15,15 @@ from librarysync.connectors.services.letterboxd import (
     DEFAULT_LETTERBOXD_API_BASE_URL,
     LetterboxdClient,
     LetterboxdError,
+    extract_diary_entry_ids,
     extract_member_id,
     extract_member_name,
+    extract_rewatched,
+    extract_watched_relationship,
+    extract_when_watched,
     has_required_letterboxd_fields,
 )
+from librarysync.connectors.services.pagination import PagedEntries
 from librarysync.core.integration_tokens import ensure_letterboxd_access_token
 from librarysync.core.integrations import load_integration_with_secrets
 from librarysync.core.ratings import coerce_star_rating
@@ -49,10 +54,6 @@ from librarysync.jobs.watchlist_pipeline import (
 )
 
 LOOKBACK_DAYS = settings.history_lookback_days
-MAX_PAGES = 6
-PER_PAGE = 20
-FULL_HISTORY_START = datetime(1900, 1, 1, tzinfo=UTC)
-FULL_HISTORY_EMPTY_MONTHS = 3
 IMDB_ID_RE = re.compile(r"(tt\d{3,10})", re.IGNORECASE)
 TMDB_URL_RE = re.compile(r"/(?:movie|film|tv)/(\d+)", re.IGNORECASE)
 ENTRY_KEY_BATCH_SIZE = 200
@@ -80,12 +81,8 @@ class LetterboxdImportStrategy(ImportStrategy):
     def __init__(
         self,
         lookback_days: int = LOOKBACK_DAYS,
-        per_page: int = PER_PAGE,
-        max_pages: int = MAX_PAGES,
     ) -> None:
         self._lookback_days = lookback_days
-        self._per_page = per_page
-        self._max_pages = max_pages
 
     async def import_for_integration(
         self,
@@ -97,8 +94,6 @@ class LetterboxdImportStrategy(ImportStrategy):
             context.db,
             integration,
             self._lookback_days,
-            self._per_page,
-            self._max_pages,
             context.now,
         )
 
@@ -107,8 +102,6 @@ async def _import_for_integration(
     db: AsyncSession,
     integration: Integration,
     lookback_days: int,
-    per_page: int,
-    max_pages: int,
     now: datetime,
 ) -> ImportResult:
     integration, secret_data = await load_integration_with_secrets(db, integration.user_id, "letterboxd")
@@ -116,63 +109,110 @@ async def _import_for_integration(
         return ImportResult(imported=0, attempted=False)
     if not has_required_letterboxd_fields(secret_data):
         return ImportResult(imported=0, attempted=False)
-    try:
-        client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
-        full_history = lookback_days < 0
-        since = _select_letterboxd_since(now, lookback_days)
-        entries = await client.get_history(
-            access_token,
-            since=since,
-            member_id=member_id,
-            per_page=per_page,
-            max_pages=max_pages,
-            reverse=full_history,
-            stop_after_empty_months=FULL_HISTORY_EMPTY_MONTHS if full_history else None,
-        )
-    except LetterboxdError as exc:
-        logger.warning("Letterboxd import failed for user %s: %s", integration.user_id, exc)
-        return ImportResult(imported=0, attempted=True)
 
-    imported = 0
-    for batch in chunked(entries, ENTRY_KEY_BATCH_SIZE):
+    # A fetch failure aborts the run (the error propagates) so the watermark is
+    # not advanced and the next run re-covers the window.
+    client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
+
+    watermark_from = _read_watermark(integration)
+    # ``lookback_days < 0`` is the codebase's full-history convention (trakt,
+    # stremio, simkl): walk the whole list. Otherwise use the catchup window
+    # (watermark − 24 h, or the lookback bootstrap on the first run).
+    if lookback_days < 0:
+        window_start: datetime | None = None
+    else:
+        window_start = _select_catchup_window_start(watermark_from, now, lookback_days)
+    mode = "seed" if lookback_days < 0 else "catchup"
+    window_desc = window_start.isoformat() if window_start else "full"
+    try:
+        if member_id:
+            films = await client.get_watched(access_token, member_id, since=window_start)
+        else:
+            films = PagedEntries()
+        entries = await client.fetch_recent_log_entries(access_token, since=window_start, member_id=member_id)
+
+        # A truncated walk means we didn't see everything; fail before advancing
+        # the watermark so the next run picks up where this one stopped.
+        if getattr(films, "truncated", False) or getattr(entries, "truncated", False):
+            raise LetterboxdError("Letterboxd import walk was truncated; run incomplete")
+
         candidates: list[ImportCandidate] = []
-        for entry in batch:
+        diary_count = 0
+        for entry in entries:
             try:
                 candidate = _build_candidate(entry, now)
                 if candidate:
                     candidates.append(candidate)
+                    diary_count += 1
             except Exception:
-                logger.exception("Letterboxd entry import failed for user %s", integration.user_id)
-        if not candidates:
-            continue
-        imported += await process_import_candidates(
+                logger.exception("Letterboxd diary entry import failed for user %s", integration.user_id)
+        # The watched list supplies non-diary watches (no diary entry). The diary
+        # walk is the source of truth for any film that has a diary entry, so the
+        # list walk only contributes items with an empty diaryEntries.
+        non_diary_count = 0
+        for item in films:
+            try:
+                candidate = _build_non_diary_candidate(item, member_id, now)
+                if candidate:
+                    candidates.append(candidate)
+                    non_diary_count += 1
+            except Exception:
+                logger.exception("Letterboxd list item import failed for user %s", integration.user_id)
+
+        imported = 0
+        for batch in chunked(candidates, ENTRY_KEY_BATCH_SIZE):
+            if not batch:
+                continue
+            imported += await process_import_candidates(
+                db,
+                integration.user_id,
+                "letterboxd",
+                batch,
+                now=now,
+            )
+
+        # Record how far we've imported before touching the watchlist, so a
+        # watchlist failure doesn't lose the history progress.
+        config = dict(integration.config or {})
+        config["history_watermark_at"] = now.isoformat()
+        integration.config = config
+        db.add(integration)
+        await db.commit()
+
+        watchlist_imported = await _import_watchlist_for_integration(
             db,
-            integration.user_id,
-            "letterboxd",
-            candidates,
-            now=now,
+            integration,
+            client,
+            access_token,
+            member_id,
+            now,
         )
-    if imported:
+
         logger.info(
-            "Imported %s Letterboxd entries for user %s",
+            "Letterboxd import: mode=%s window=%s films=%d entries=%d diary=%d non_diary=%d "
+            "imported=%d watchlist=%d watermark=%s->%s user=%s",
+            mode,
+            window_desc,
+            len(films),
+            len(entries),
+            diary_count,
+            non_diary_count,
             imported,
-            integration.user_id,
-        )
-    watchlist_imported = await _import_watchlist_for_integration(
-        db,
-        integration,
-        client,
-        access_token,
-        member_id,
-        now,
-    )
-    if watchlist_imported:
-        logger.info(
-            "Imported %s Letterboxd watchlist items for user %s",
             watchlist_imported,
+            watermark_from.isoformat() if watermark_from else "none",
+            now.isoformat(),
             integration.user_id,
         )
-    return ImportResult(imported=imported + watchlist_imported, attempted=True)
+        return ImportResult(imported=imported + watchlist_imported, attempted=True)
+    except Exception as exc:
+        logger.info(
+            "Letterboxd import: mode=%s window=%s status=failed error=%s user=%s",
+            mode,
+            window_desc,
+            exc,
+            integration.user_id,
+        )
+        raise
 
 
 async def _import_watchlist_for_integration(
@@ -361,9 +401,32 @@ async def _build_letterboxd_context(
     return client, access_token, member_id
 
 
-def _select_letterboxd_since(now: datetime, lookback_days: int) -> datetime:
-    if lookback_days < 0:
-        return FULL_HISTORY_START
+def _read_watermark(integration: Integration) -> datetime | None:
+    """Read the "how far we've imported" watermark from the integration config.
+
+    A malformed value is treated as missing (warn log) so a corrupt watermark
+    falls back to a bounded first run instead of re-importing everything.
+    """
+    if not integration.config:
+        return None
+    raw = integration.config.get("history_watermark_at")
+    if not raw:
+        return None
+    parsed = _parse_datetime(str(raw))
+    if parsed is None:
+        logger.warning("Letterboxd history_watermark_at malformed (%r); treating as missing", raw)
+    return parsed
+
+
+def _select_catchup_window_start(
+    watermark: datetime | None,
+    now: datetime,
+    lookback_days: int,
+) -> datetime:
+    """Start of the walk: a little before the last import (to catch anything
+    missed), or the lookback window on the first run."""
+    if watermark is not None:
+        return watermark - timedelta(hours=24)
     return now - timedelta(days=lookback_days)
 
 
@@ -395,6 +458,97 @@ def _build_candidate(entry: dict[str, Any], now: datetime) -> ImportCandidate | 
         is_rewatch=is_rewatch,
         build_items=_build_items,
     )
+
+
+def _build_non_diary_candidate(
+    item: dict[str, Any],
+    member_id: str | None,
+    now: datetime,
+) -> ImportCandidate | None:
+    """Build a candidate for a watched-list film with no diary entry.
+
+    Returns ``None`` (never a non-diary candidate) when the item has no watched
+    relationship (the diary/non-diary split is undecidable) or when it has a
+    diary entry (the diary walk owns its date).
+    """
+    rel = extract_watched_relationship(item, member_id)
+    if rel is None:
+        logger.warning(
+            "Letterboxd list item skipped (no watched relationship): %s",
+            _coerce_str(_first_match(item, ("id", "filmId"))) or "unknown",
+        )
+        return None
+    if extract_diary_entry_ids(rel):
+        return None
+    film = _extract_film_summary(item)
+    if not film:
+        return None
+    entry_key = _build_non_diary_entry_key(film)
+    if not entry_key:
+        return None
+    watched_at = extract_when_watched(rel) or now
+    rating = coerce_star_rating(rel.get("rating"))
+    is_rewatch = extract_rewatched(rel)
+
+    async def _build_items(db: AsyncSession) -> ImportItems:
+        media_item = await _get_or_create_media_item(db, film)
+        return ImportItems(media_item=media_item, episode_item=None, show_item=None)
+
+    return ImportCandidate(
+        entry_key=entry_key,
+        watched_at=watched_at,
+        media_type="movie",
+        raw=_build_non_diary_raw(film, rel, entry_key, watched_at, rating),
+        rating=rating,
+        external_id=film.film_id,
+        blacklist_ids=None,
+        blacklist_enabled=False,
+        is_rewatch=is_rewatch,
+        build_items=_build_items,
+    )
+
+
+def _build_non_diary_entry_key(film: FilmSummary) -> str | None:
+    if film.film_id:
+        return f"non_diary:{film.film_id}"
+    if film.imdb_id:
+        return f"non_diary:imdb:{film.imdb_id}"
+    if film.tmdb_id:
+        return f"non_diary:tmdb:{film.tmdb_id}"
+    return None
+
+
+def _build_non_diary_raw(
+    film: FilmSummary,
+    rel: dict[str, Any],
+    entry_key: str,
+    watched_at: datetime,
+    rating: float | None,
+) -> dict[str, Any]:
+    # Slim, sanitized raw — the full list item (with the whole relationships
+    # array) is not stored (AGENTS.md §11).
+    raw: dict[str, Any] = {
+        "source": "letterboxd",
+        "mark_type": "non_diary",
+        "entry_key": entry_key,
+        "film_id": film.film_id,
+        "imdb_id": film.imdb_id,
+        "tmdb_id": film.tmdb_id,
+        "title": film.title,
+        "watched_at": watched_at.isoformat(),
+    }
+    when_watched = rel.get("whenWatched")
+    if when_watched is not None:
+        raw["whenWatched"] = when_watched
+    if rating is not None:
+        raw["rating"] = rating
+    diary_entries = rel.get("diaryEntries")
+    if isinstance(diary_entries, list):
+        raw["diaryEntries"] = diary_entries
+    rewatched = rel.get("rewatched")
+    if rewatched is not None:
+        raw["rewatched"] = rewatched
+    return raw
 
 
 def _build_watchlist_candidate(
@@ -597,6 +751,7 @@ def _build_event_raw(
 ) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "source": "letterboxd",
+        "mark_type": "diary",
         "entry_key": entry_key,
         "entry_id": entry_id,
         "film_id": film.film_id,
@@ -770,6 +925,23 @@ def _extract_tmdb_id(payload: dict[str, Any]) -> str | None:
             tmdb_id = _normalize_tmdb_id(entry)
             if tmdb_id:
                 return tmdb_id
+    if isinstance(links, list):
+        for entry in links:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") != "tmdb":
+                continue
+            tmdb_id = _normalize_tmdb_id(entry.get("id") or entry.get("url"))
+            if tmdb_id:
+                return tmdb_id
+    external_ids = payload.get("externalIds") or payload.get("external_ids")
+    if isinstance(external_ids, list):
+        for entry in external_ids:
+            if not isinstance(entry, dict):
+                continue
+            tmdb_id = _normalize_tmdb_id(entry.get("id") or entry.get("value"))
+            if tmdb_id:
+                return tmdb_id
     return None
 
 
@@ -858,6 +1030,12 @@ def _sanitize_film_payload(payload: dict[str, Any]) -> dict[str, Any]:
     links = payload.get("links")
     if isinstance(links, dict):
         keep["links"] = {key: value for key, value in links.items() if isinstance(value, (str, int))}
+    elif isinstance(links, list):
+        keep["links"] = [
+            {key: entry[key] for key in ("type", "id", "url") if isinstance(entry.get(key), (str, int))}
+            for entry in links
+            if isinstance(entry, dict)
+        ]
     return keep
 
 
