@@ -49,10 +49,7 @@ from librarysync.jobs.watchlist_pipeline import (
 )
 
 LOOKBACK_DAYS = settings.history_lookback_days
-MAX_PAGES = 6
-PER_PAGE = 20
 FULL_HISTORY_START = datetime(1900, 1, 1, tzinfo=UTC)
-FULL_HISTORY_EMPTY_MONTHS = 3
 IMDB_ID_RE = re.compile(r"(tt\d{3,10})", re.IGNORECASE)
 TMDB_URL_RE = re.compile(r"/(?:movie|film|tv)/(\d+)", re.IGNORECASE)
 ENTRY_KEY_BATCH_SIZE = 200
@@ -80,12 +77,8 @@ class LetterboxdImportStrategy(ImportStrategy):
     def __init__(
         self,
         lookback_days: int = LOOKBACK_DAYS,
-        per_page: int = PER_PAGE,
-        max_pages: int = MAX_PAGES,
     ) -> None:
         self._lookback_days = lookback_days
-        self._per_page = per_page
-        self._max_pages = max_pages
 
     async def import_for_integration(
         self,
@@ -97,8 +90,6 @@ class LetterboxdImportStrategy(ImportStrategy):
             context.db,
             integration,
             self._lookback_days,
-            self._per_page,
-            self._max_pages,
             context.now,
         )
 
@@ -107,8 +98,6 @@ async def _import_for_integration(
     db: AsyncSession,
     integration: Integration,
     lookback_days: int,
-    per_page: int,
-    max_pages: int,
     now: datetime,
 ) -> ImportResult:
     integration, secret_data = await load_integration_with_secrets(db, integration.user_id, "letterboxd")
@@ -118,16 +107,11 @@ async def _import_for_integration(
         return ImportResult(imported=0, attempted=False)
     try:
         client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
-        full_history = lookback_days < 0
         since = _select_letterboxd_since(now, lookback_days)
-        entries = await client.get_history(
+        entries = await client.fetch_recent_log_entries(
             access_token,
             since=since,
             member_id=member_id,
-            per_page=per_page,
-            max_pages=max_pages,
-            reverse=full_history,
-            stop_after_empty_months=FULL_HISTORY_EMPTY_MONTHS if full_history else None,
         )
     except LetterboxdError as exc:
         logger.warning("Letterboxd import failed for user %s: %s", integration.user_id, exc)
