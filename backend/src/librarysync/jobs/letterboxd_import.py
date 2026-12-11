@@ -23,6 +23,7 @@ from librarysync.connectors.services.letterboxd import (
     extract_when_watched,
     has_required_letterboxd_fields,
 )
+from librarysync.connectors.services.pagination import PagedEntries
 from librarysync.core.integration_tokens import ensure_letterboxd_access_token
 from librarysync.core.integrations import load_integration_with_secrets
 from librarysync.core.ratings import coerce_star_rating
@@ -53,7 +54,6 @@ from librarysync.jobs.watchlist_pipeline import (
 )
 
 LOOKBACK_DAYS = settings.history_lookback_days
-FULL_HISTORY_START = datetime(1900, 1, 1, tzinfo=UTC)
 IMDB_ID_RE = re.compile(r"(tt\d{3,10})", re.IGNORECASE)
 TMDB_URL_RE = re.compile(r"/(?:movie|film|tv)/(\d+)", re.IGNORECASE)
 ENTRY_KEY_BATCH_SIZE = 200
@@ -109,17 +109,30 @@ async def _import_for_integration(
         return ImportResult(imported=0, attempted=False)
     if not has_required_letterboxd_fields(secret_data):
         return ImportResult(imported=0, attempted=False)
-    try:
-        client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
-        since = _select_letterboxd_since(now, lookback_days)
-        entries = await client.fetch_recent_log_entries(
-            access_token,
-            since=since,
-            member_id=member_id,
-        )
-    except LetterboxdError as exc:
-        logger.warning("Letterboxd import failed for user %s: %s", integration.user_id, exc)
-        return ImportResult(imported=0, attempted=True)
+
+    # A fetch failure aborts the run (the error propagates) so the watermark is
+    # not advanced and the next run re-covers the window.
+    client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
+
+    # ``lookback_days < 0`` is the codebase's full-history convention (trakt,
+    # stremio, simkl): walk the whole list. Otherwise use the catchup window
+    # (watermark − 24 h, or the lookback bootstrap on the first run).
+    if lookback_days < 0:
+        window_start: datetime | None = None
+    else:
+        watermark = _read_watermark(integration)
+        window_start = _select_catchup_window_start(watermark, now, lookback_days)
+
+    if member_id:
+        films = await client.get_watched(access_token, member_id, since=window_start)
+    else:
+        films = PagedEntries()
+    entries = await client.fetch_recent_log_entries(access_token, since=window_start, member_id=member_id)
+
+    # A truncated walk means we didn't see everything; fail before advancing the
+    # watermark so the next run picks up where this one stopped.
+    if getattr(films, "truncated", False) or getattr(entries, "truncated", False):
+        raise LetterboxdError("Letterboxd import walk was truncated; run incomplete")
 
     candidates: list[ImportCandidate] = []
     for entry in entries:
@@ -129,27 +142,16 @@ async def _import_for_integration(
                 candidates.append(candidate)
         except Exception:
             logger.exception("Letterboxd diary entry import failed for user %s", integration.user_id)
-
     # The watched list supplies non-diary watches (no diary entry). The diary
-    # walk above is the source of truth for any film that has a diary entry, so
-    # the list walk only contributes items with an empty diaryEntries.
-    if member_id:
+    # walk is the source of truth for any film that has a diary entry, so the
+    # list walk only contributes items with an empty diaryEntries.
+    for item in films:
         try:
-            list_items = await client.get_watched(access_token, member_id, since=since)
-        except LetterboxdError as exc:
-            logger.warning(
-                "Letterboxd watched-list fetch failed for user %s: %s",
-                integration.user_id,
-                exc,
-            )
-        else:
-            for item in list_items:
-                try:
-                    candidate = _build_non_diary_candidate(item, member_id, now)
-                    if candidate:
-                        candidates.append(candidate)
-                except Exception:
-                    logger.exception("Letterboxd list item import failed for user %s", integration.user_id)
+            candidate = _build_non_diary_candidate(item, member_id, now)
+            if candidate:
+                candidates.append(candidate)
+        except Exception:
+            logger.exception("Letterboxd list item import failed for user %s", integration.user_id)
 
     imported = 0
     for batch in chunked(candidates, ENTRY_KEY_BATCH_SIZE):
@@ -162,6 +164,15 @@ async def _import_for_integration(
             batch,
             now=now,
         )
+
+    # Record how far we've imported before touching the watchlist, so a
+    # watchlist failure doesn't lose the history progress.
+    config = dict(integration.config or {})
+    config["history_watermark_at"] = now.isoformat()
+    integration.config = config
+    db.add(integration)
+    await db.commit()
+
     if imported:
         logger.info(
             "Imported %s Letterboxd entries for user %s",
@@ -371,9 +382,32 @@ async def _build_letterboxd_context(
     return client, access_token, member_id
 
 
-def _select_letterboxd_since(now: datetime, lookback_days: int) -> datetime:
-    if lookback_days < 0:
-        return FULL_HISTORY_START
+def _read_watermark(integration: Integration) -> datetime | None:
+    """Read the "how far we've imported" watermark from the integration config.
+
+    A malformed value is treated as missing (warn log) so a corrupt watermark
+    falls back to a bounded first run instead of re-importing everything.
+    """
+    if not integration.config:
+        return None
+    raw = integration.config.get("history_watermark_at")
+    if not raw:
+        return None
+    parsed = _parse_datetime(str(raw))
+    if parsed is None:
+        logger.warning("Letterboxd history_watermark_at malformed (%r); treating as missing", raw)
+    return parsed
+
+
+def _select_catchup_window_start(
+    watermark: datetime | None,
+    now: datetime,
+    lookback_days: int,
+) -> datetime:
+    """Start of the walk: a little before the last import (to catch anything
+    missed), or the lookback window on the first run."""
+    if watermark is not None:
+        return watermark - timedelta(hours=24)
     return now - timedelta(days=lookback_days)
 
 
