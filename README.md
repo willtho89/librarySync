@@ -209,6 +209,9 @@ See [0.21.0 release notes](docs/releases/0.21.0.md) and
 Letterboxd unfortunately does not have a devleoper program to request API access. For personal use it is possible to extract the required information from the app. Special thanks to @dado3212 with https://github.com/dado3212/letterboxd-scripts/ for guidance on retrieving the `client_id` and `client_secret`.
 > Letterboxd tip: users can paste an intercepted request as `curl` or `httpie` to extract the `client_id` and `client_secret`.
 
+Letterboxd imports now include films you've marked as watched without a diary
+post, in addition to diary entries.
+
 ### Trakt/SIMKL
 
 When configuring connected apps for Trakt and SIMKL, add your domain and callback URLs.
