@@ -478,17 +478,19 @@ class LetterboxdClient:
     async def fetch_recent_log_entries(
         self,
         access_token: str,
-        since: datetime,
+        since: datetime | None = None,
         member_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        if since.tzinfo is None:
+        # since=None means "walk the whole diary" (full-history seed); a datetime
+        # cuts the walk off at the first older entry.
+        if since is not None and since.tzinfo is None:
             since = since.replace(tzinfo=UTC)
         if not member_id:
             me_payload = await self.fetch_me(access_token=access_token)
             member_id = _extract_member_id(me_payload)
         if not member_id:
             raise LetterboxdError("Letterboxd /me response missing member id")
-        since_date = since.date()
+        since_date = since.date() if since is not None else None
         base_params = {
             "perPage": "100",
             "sort": "Date",
@@ -509,7 +511,7 @@ class LetterboxdClient:
                 entry_dt = _extract_log_entry_datetime(entry)
                 if entry_dt is None:
                     continue
-                if entry_dt.date() >= since_date:
+                if since_date is None or entry_dt.date() >= since_date:
                     entries.append(entry)
                     saw_recent = True
                     continue
