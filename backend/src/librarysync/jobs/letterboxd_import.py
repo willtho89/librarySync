@@ -114,86 +114,105 @@ async def _import_for_integration(
     # not advanced and the next run re-covers the window.
     client, access_token, member_id = await _build_letterboxd_context(db, integration, secret_data)
 
+    watermark_from = _read_watermark(integration)
     # ``lookback_days < 0`` is the codebase's full-history convention (trakt,
     # stremio, simkl): walk the whole list. Otherwise use the catchup window
     # (watermark − 24 h, or the lookback bootstrap on the first run).
     if lookback_days < 0:
         window_start: datetime | None = None
     else:
-        watermark = _read_watermark(integration)
-        window_start = _select_catchup_window_start(watermark, now, lookback_days)
+        window_start = _select_catchup_window_start(watermark_from, now, lookback_days)
+    mode = "seed" if lookback_days < 0 else "catchup"
+    window_desc = window_start.isoformat() if window_start else "full"
+    try:
+        if member_id:
+            films = await client.get_watched(access_token, member_id, since=window_start)
+        else:
+            films = PagedEntries()
+        entries = await client.fetch_recent_log_entries(access_token, since=window_start, member_id=member_id)
 
-    if member_id:
-        films = await client.get_watched(access_token, member_id, since=window_start)
-    else:
-        films = PagedEntries()
-    entries = await client.fetch_recent_log_entries(access_token, since=window_start, member_id=member_id)
+        # A truncated walk means we didn't see everything; fail before advancing
+        # the watermark so the next run picks up where this one stopped.
+        if getattr(films, "truncated", False) or getattr(entries, "truncated", False):
+            raise LetterboxdError("Letterboxd import walk was truncated; run incomplete")
 
-    # A truncated walk means we didn't see everything; fail before advancing the
-    # watermark so the next run picks up where this one stopped.
-    if getattr(films, "truncated", False) or getattr(entries, "truncated", False):
-        raise LetterboxdError("Letterboxd import walk was truncated; run incomplete")
+        candidates: list[ImportCandidate] = []
+        diary_count = 0
+        for entry in entries:
+            try:
+                candidate = _build_candidate(entry, now)
+                if candidate:
+                    candidates.append(candidate)
+                    diary_count += 1
+            except Exception:
+                logger.exception("Letterboxd diary entry import failed for user %s", integration.user_id)
+        # The watched list supplies non-diary watches (no diary entry). The diary
+        # walk is the source of truth for any film that has a diary entry, so the
+        # list walk only contributes items with an empty diaryEntries.
+        non_diary_count = 0
+        for item in films:
+            try:
+                candidate = _build_non_diary_candidate(item, member_id, now)
+                if candidate:
+                    candidates.append(candidate)
+                    non_diary_count += 1
+            except Exception:
+                logger.exception("Letterboxd list item import failed for user %s", integration.user_id)
 
-    candidates: list[ImportCandidate] = []
-    for entry in entries:
-        try:
-            candidate = _build_candidate(entry, now)
-            if candidate:
-                candidates.append(candidate)
-        except Exception:
-            logger.exception("Letterboxd diary entry import failed for user %s", integration.user_id)
-    # The watched list supplies non-diary watches (no diary entry). The diary
-    # walk is the source of truth for any film that has a diary entry, so the
-    # list walk only contributes items with an empty diaryEntries.
-    for item in films:
-        try:
-            candidate = _build_non_diary_candidate(item, member_id, now)
-            if candidate:
-                candidates.append(candidate)
-        except Exception:
-            logger.exception("Letterboxd list item import failed for user %s", integration.user_id)
+        imported = 0
+        for batch in chunked(candidates, ENTRY_KEY_BATCH_SIZE):
+            if not batch:
+                continue
+            imported += await process_import_candidates(
+                db,
+                integration.user_id,
+                "letterboxd",
+                batch,
+                now=now,
+            )
 
-    imported = 0
-    for batch in chunked(candidates, ENTRY_KEY_BATCH_SIZE):
-        if not batch:
-            continue
-        imported += await process_import_candidates(
+        # Record how far we've imported before touching the watchlist, so a
+        # watchlist failure doesn't lose the history progress.
+        config = dict(integration.config or {})
+        config["history_watermark_at"] = now.isoformat()
+        integration.config = config
+        db.add(integration)
+        await db.commit()
+
+        watchlist_imported = await _import_watchlist_for_integration(
             db,
-            integration.user_id,
-            "letterboxd",
-            batch,
-            now=now,
+            integration,
+            client,
+            access_token,
+            member_id,
+            now,
         )
 
-    # Record how far we've imported before touching the watchlist, so a
-    # watchlist failure doesn't lose the history progress.
-    config = dict(integration.config or {})
-    config["history_watermark_at"] = now.isoformat()
-    integration.config = config
-    db.add(integration)
-    await db.commit()
-
-    if imported:
         logger.info(
-            "Imported %s Letterboxd entries for user %s",
+            "Letterboxd import: mode=%s window=%s films=%d entries=%d diary=%d non_diary=%d "
+            "imported=%d watchlist=%d watermark=%s->%s user=%s",
+            mode,
+            window_desc,
+            len(films),
+            len(entries),
+            diary_count,
+            non_diary_count,
             imported,
-            integration.user_id,
-        )
-    watchlist_imported = await _import_watchlist_for_integration(
-        db,
-        integration,
-        client,
-        access_token,
-        member_id,
-        now,
-    )
-    if watchlist_imported:
-        logger.info(
-            "Imported %s Letterboxd watchlist items for user %s",
             watchlist_imported,
+            watermark_from.isoformat() if watermark_from else "none",
+            now.isoformat(),
             integration.user_id,
         )
-    return ImportResult(imported=imported + watchlist_imported, attempted=True)
+        return ImportResult(imported=imported + watchlist_imported, attempted=True)
+    except Exception as exc:
+        logger.info(
+            "Letterboxd import: mode=%s window=%s status=failed error=%s user=%s",
+            mode,
+            window_desc,
+            exc,
+            integration.user_id,
+        )
+        raise
 
 
 async def _import_watchlist_for_integration(

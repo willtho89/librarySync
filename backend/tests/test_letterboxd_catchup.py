@@ -6,6 +6,7 @@ watermark logic under test is the real ``_import_for_integration``.
 """
 
 import asyncio
+import logging
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -87,6 +88,7 @@ def run_strategy(
     process_return: int = 0,
     watchlist_exc: Exception | None = None,
     watchlist_return: int = 0,
+    token: str = "token",
 ):
     """Run the strategy with mocked fetches/flush; return (result, client, db, process_mock)."""
     strategy = LetterboxdImportStrategy(lookback_days=lookback_days)
@@ -111,7 +113,7 @@ def run_strategy(
         ),
         patch(
             "librarysync.jobs.letterboxd_import._build_letterboxd_context",
-            new=AsyncMock(return_value=(client, "token", MEMBER)),
+            new=AsyncMock(return_value=(client, token, MEMBER)),
         ),
         patch(
             "librarysync.jobs.letterboxd_import.process_import_candidates",
@@ -267,3 +269,41 @@ class TestCatchupRun(unittest.TestCase):
         # ...but the history watermark was already committed to now.
         self.assertEqual(row.config["history_watermark_at"], NOW.isoformat())
         db.commit.assert_awaited()
+
+    def test_run_summary_log_present(self) -> None:
+        # A per-run summary is logged on success with the counts and the
+        # watermark transition.
+        films = PagedEntries([film_item("p1")])
+        diary = [diary_entry("d1", "2026-12-09")]
+        with self.assertLogs("librarysync.jobs.letterboxd_import", level=logging.INFO) as logs:
+            result, _, _, _, _ = run_strategy(None, films=films, diary=diary, process_return=2)
+        self.assertEqual(result.imported, 2)
+        summaries = [line for line in logs.output if "Letterboxd import:" in line]
+        self.assertTrue(summaries, "no summary log line")
+        msg = summaries[-1]
+        self.assertIn("mode=catchup", msg)
+        self.assertIn("diary=1", msg)
+        self.assertIn("non_diary=1", msg)
+        self.assertIn("imported=2", msg)
+        self.assertIn(f"watermark=none->{NOW.isoformat()}", msg)
+
+    def test_garbage_watermark_uses_lookback_and_warns(self) -> None:
+        # A malformed watermark falls back to the lookback bootstrap window and
+        # logs a warning.
+        cfg = {"history_watermark_at": "not-a-date"}
+        films = PagedEntries([film_item("p1")])
+        with self.assertLogs("librarysync.jobs.letterboxd_import", level=logging.WARNING) as logs:
+            result, client, _, _, _ = run_strategy(cfg, films=films, process_return=1)
+        self.assertEqual(result.imported, 1)
+        since = client.get_watched.await_args.kwargs["since"]
+        self.assertEqual(since, NOW - timedelta(days=7))
+        self.assertTrue(any("malformed" in line for line in logs.output), "no malformed-watermark warning")
+
+    def test_no_token_in_logs(self) -> None:
+        # The access token must not leak into any log line.
+        token = "SECRET-ACCESS-TOKEN-XYZ"
+        films = PagedEntries([film_item("p1")])
+        with self.assertLogs("librarysync.jobs.letterboxd_import", level=logging.DEBUG) as logs:
+            run_strategy(None, films=films, process_return=1, token=token)
+        for line in logs.output:
+            self.assertNotIn(token, line, f"token leaked into log: {line}")
