@@ -7,6 +7,7 @@ deletes must not (they are intentional, not a time gap).
 """
 
 from dataclasses import replace
+from datetime import UTC
 
 import httpx
 import pytest
@@ -217,14 +218,14 @@ async def test_single_delete_does_not_clear_watermark(history_client):
         media = MediaItem(id="media-1", title="Film", media_type="movie")
         session.add(media)
         await session.flush()
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         session.add(
             WatchedItem(
                 id="watch-1",
                 user_id="user-1",
                 media_item_id=media.id,
-                watched_at=datetime(2026, 12, 5, tzinfo=timezone.utc),
+                watched_at=datetime(2026, 12, 5, tzinfo=UTC),
                 source="letterboxd",
             )
         )

@@ -8,7 +8,7 @@ watermark logic under test is the real ``_import_for_integration``.
 import asyncio
 import logging
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from librarysync.connectors.services.letterboxd import LetterboxdError
@@ -22,7 +22,7 @@ from librarysync.jobs.letterboxd_import import (
 )
 
 MEMBER = "member-123"
-NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 
 
 def film_item(
@@ -136,7 +136,7 @@ def run_strategy(
 
 class TestCatchupWindowSelection(unittest.TestCase):
     def test_watermark_present_uses_watermark_minus_24h(self) -> None:
-        watermark = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+        watermark = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
         expected = watermark - timedelta(hours=24)
         self.assertEqual(_select_catchup_window_start(watermark, NOW, 7), expected)
 
@@ -152,7 +152,7 @@ class TestCatchupWindowSelection(unittest.TestCase):
 
     def test_read_watermark_valid(self) -> None:
         cfg = {"history_watermark_at": "2026-12-09T12:00:00+00:00"}
-        self.assertEqual(_read_watermark(integration(cfg)), datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc))
+        self.assertEqual(_read_watermark(integration(cfg)), datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC))
 
     def test_read_watermark_malformed_treated_as_missing(self) -> None:
         self.assertIsNone(_read_watermark(integration({"history_watermark_at": "not-a-date"})))
@@ -170,7 +170,7 @@ class TestCatchupRun(unittest.TestCase):
         db.commit.assert_awaited()
 
     def test_watermark_run_passes_watermark_minus_24h_since(self) -> None:
-        watermark = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+        watermark = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
         cfg = {"history_watermark_at": watermark.isoformat()}
         films = PagedEntries([film_item("p1")])
         result, client, _, _, row = run_strategy(cfg, films=films, process_return=1)

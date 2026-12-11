@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -165,7 +165,7 @@ async def test_since_walk_stops_at_first_older_item(monkeypatch: pytest.MonkeyPa
     ]
     handler, state = pages_handler([page, [film_item("next-page")]])
     install_transport(monkeypatch, handler)
-    since = datetime(2026, 11, 20, 10, 30, tzinfo=timezone.utc)
+    since = datetime(2026, 11, 20, 10, 30, tzinfo=UTC)
 
     entries = await make_client().get_watched("token", MEMBER, since=since)
 
@@ -181,7 +181,7 @@ async def test_since_boundary_item_is_included(monkeypatch: pytest.MonkeyPatch):
     ]
     handler, state = pages_handler([page])
     install_transport(monkeypatch, handler)
-    since = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+    since = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
     entries = await make_client().get_watched("token", MEMBER, since=since)
 
@@ -191,7 +191,7 @@ async def test_since_boundary_item_is_included(monkeypatch: pytest.MonkeyPatch):
 def test_extractors_non_diary_item():
     relationship = extract_watched_relationship(film_item("a1"), MEMBER)
     assert relationship is not None
-    assert extract_when_watched(relationship) == datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+    assert extract_when_watched(relationship) == datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
     assert extract_diary_entry_ids(relationship) == []
     assert extract_rewatched(relationship) is False
 
@@ -323,7 +323,7 @@ async def test_since_walk_continues_past_null_when_watched(monkeypatch: pytest.M
     ]
     handler, state = pages_handler(pages)
     install_transport(monkeypatch, handler)
-    since = datetime(2026, 11, 19, 0, 0, tzinfo=timezone.utc)
+    since = datetime(2026, 11, 19, 0, 0, tzinfo=UTC)
 
     entries = await make_client().get_watched("token", MEMBER, since=since)
 
@@ -351,7 +351,7 @@ async def test_full_diary_walk_terminates_on_empty_next(monkeypatch: pytest.Monk
 
     entries = await make_client().fetch_recent_log_entries(
         "token",
-        datetime(1900, 1, 1, tzinfo=timezone.utc),
+        datetime(1900, 1, 1, tzinfo=UTC),
         member_id=MEMBER,
     )
 
@@ -368,7 +368,7 @@ async def test_window_walk_stops_at_cutoff(monkeypatch: pytest.MonkeyPatch):
     handler, state = pages_handler(pages)
     install_transport(monkeypatch, handler)
 
-    since = datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc)
+    since = datetime(2026, 12, 5, 0, 0, tzinfo=UTC)
     entries = await make_client().fetch_recent_log_entries("token", since, member_id=MEMBER)
 
     assert [entry["id"] for entry in entries] == ["new", "edge"]
@@ -382,7 +382,7 @@ async def test_window_walk_skips_undated_entries(monkeypatch: pytest.MonkeyPatch
     handler, state = pages_handler(pages)
     install_transport(monkeypatch, handler)
 
-    since = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    since = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
     entries = await make_client().fetch_recent_log_entries("token", since, member_id=MEMBER)
 
     assert [entry["id"] for entry in entries] == ["dated"]
@@ -393,7 +393,7 @@ async def test_window_walk_empty_diary(monkeypatch: pytest.MonkeyPatch):
     handler, state = pages_handler([[]])
     install_transport(monkeypatch, handler)
 
-    since = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    since = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
     entries = await make_client().fetch_recent_log_entries("token", since, member_id=MEMBER)
 
     assert entries == []

@@ -6,7 +6,7 @@ in-memory SQLite database, following the ``test_import_claims.py`` fixture
 pattern — no Postgres required.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
@@ -20,7 +20,7 @@ from librarysync.jobs.import_pipeline import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-NOW = datetime(2026, 12, 6, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 6, tzinfo=UTC)
 MEMBER_ID = "d6uSR"
 
 
@@ -96,7 +96,7 @@ def test_non_diary_candidate_fields():
     candidate = letterboxd_import._build_non_diary_candidate(non_diary_item(), MEMBER_ID, NOW)
     assert candidate is not None
     assert candidate.entry_key == "non_diary:4DLW"
-    assert candidate.watched_at == datetime(2026, 12, 5, 1, 9, 41, tzinfo=timezone.utc)
+    assert candidate.watched_at == datetime(2026, 12, 5, 1, 9, 41, tzinfo=UTC)
     assert candidate.rating == 3.5
     assert candidate.is_rewatch is False
     assert candidate.media_type == "movie"
@@ -115,7 +115,7 @@ def test_diary_candidate_unchanged():
     candidate = letterboxd_import._build_candidate(diary_entry(), NOW)
     assert candidate is not None
     assert candidate.entry_key == "entry:hDvhuL"
-    assert candidate.watched_at == datetime(2026, 12, 5, 1, 9, 41, tzinfo=timezone.utc)
+    assert candidate.watched_at == datetime(2026, 12, 5, 1, 9, 41, tzinfo=UTC)
     assert candidate.raw["mark_type"] == "diary"
 
 
