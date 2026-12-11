@@ -15,8 +15,12 @@ from librarysync.connectors.services.letterboxd import (
     DEFAULT_LETTERBOXD_API_BASE_URL,
     LetterboxdClient,
     LetterboxdError,
+    extract_diary_entry_ids,
     extract_member_id,
     extract_member_name,
+    extract_rewatched,
+    extract_watched_relationship,
+    extract_when_watched,
     has_required_letterboxd_fields,
 )
 from librarysync.core.integration_tokens import ensure_letterboxd_access_token
@@ -117,23 +121,45 @@ async def _import_for_integration(
         logger.warning("Letterboxd import failed for user %s: %s", integration.user_id, exc)
         return ImportResult(imported=0, attempted=True)
 
+    candidates: list[ImportCandidate] = []
+    for entry in entries:
+        try:
+            candidate = _build_candidate(entry, now)
+            if candidate:
+                candidates.append(candidate)
+        except Exception:
+            logger.exception("Letterboxd diary entry import failed for user %s", integration.user_id)
+
+    # The watched list supplies non-diary watches (no diary entry). The diary
+    # walk above is the source of truth for any film that has a diary entry, so
+    # the list walk only contributes items with an empty diaryEntries.
+    if member_id:
+        try:
+            list_items = await client.get_watched(access_token, member_id, since=since)
+        except LetterboxdError as exc:
+            logger.warning(
+                "Letterboxd watched-list fetch failed for user %s: %s",
+                integration.user_id,
+                exc,
+            )
+        else:
+            for item in list_items:
+                try:
+                    candidate = _build_non_diary_candidate(item, member_id, now)
+                    if candidate:
+                        candidates.append(candidate)
+                except Exception:
+                    logger.exception("Letterboxd list item import failed for user %s", integration.user_id)
+
     imported = 0
-    for batch in chunked(entries, ENTRY_KEY_BATCH_SIZE):
-        candidates: list[ImportCandidate] = []
-        for entry in batch:
-            try:
-                candidate = _build_candidate(entry, now)
-                if candidate:
-                    candidates.append(candidate)
-            except Exception:
-                logger.exception("Letterboxd entry import failed for user %s", integration.user_id)
-        if not candidates:
+    for batch in chunked(candidates, ENTRY_KEY_BATCH_SIZE):
+        if not batch:
             continue
         imported += await process_import_candidates(
             db,
             integration.user_id,
             "letterboxd",
-            candidates,
+            batch,
             now=now,
         )
     if imported:
@@ -381,6 +407,97 @@ def _build_candidate(entry: dict[str, Any], now: datetime) -> ImportCandidate | 
     )
 
 
+def _build_non_diary_candidate(
+    item: dict[str, Any],
+    member_id: str | None,
+    now: datetime,
+) -> ImportCandidate | None:
+    """Build a candidate for a watched-list film with no diary entry.
+
+    Returns ``None`` (never a non-diary candidate) when the item has no watched
+    relationship (the diary/non-diary split is undecidable) or when it has a
+    diary entry (the diary walk owns its date).
+    """
+    rel = extract_watched_relationship(item, member_id)
+    if rel is None:
+        logger.warning(
+            "Letterboxd list item skipped (no watched relationship): %s",
+            _coerce_str(_first_match(item, ("id", "filmId"))) or "unknown",
+        )
+        return None
+    if extract_diary_entry_ids(rel):
+        return None
+    film = _extract_film_summary(item)
+    if not film:
+        return None
+    entry_key = _build_non_diary_entry_key(film)
+    if not entry_key:
+        return None
+    watched_at = extract_when_watched(rel) or now
+    rating = coerce_star_rating(rel.get("rating"))
+    is_rewatch = extract_rewatched(rel)
+
+    async def _build_items(db: AsyncSession) -> ImportItems:
+        media_item = await _get_or_create_media_item(db, film)
+        return ImportItems(media_item=media_item, episode_item=None, show_item=None)
+
+    return ImportCandidate(
+        entry_key=entry_key,
+        watched_at=watched_at,
+        media_type="movie",
+        raw=_build_non_diary_raw(film, rel, entry_key, watched_at, rating),
+        rating=rating,
+        external_id=film.film_id,
+        blacklist_ids=None,
+        blacklist_enabled=False,
+        is_rewatch=is_rewatch,
+        build_items=_build_items,
+    )
+
+
+def _build_non_diary_entry_key(film: FilmSummary) -> str | None:
+    if film.film_id:
+        return f"non_diary:{film.film_id}"
+    if film.imdb_id:
+        return f"non_diary:imdb:{film.imdb_id}"
+    if film.tmdb_id:
+        return f"non_diary:tmdb:{film.tmdb_id}"
+    return None
+
+
+def _build_non_diary_raw(
+    film: FilmSummary,
+    rel: dict[str, Any],
+    entry_key: str,
+    watched_at: datetime,
+    rating: float | None,
+) -> dict[str, Any]:
+    # Slim, sanitized raw — the full list item (with the whole relationships
+    # array) is not stored (AGENTS.md §11).
+    raw: dict[str, Any] = {
+        "source": "letterboxd",
+        "mark_type": "non_diary",
+        "entry_key": entry_key,
+        "film_id": film.film_id,
+        "imdb_id": film.imdb_id,
+        "tmdb_id": film.tmdb_id,
+        "title": film.title,
+        "watched_at": watched_at.isoformat(),
+    }
+    when_watched = rel.get("whenWatched")
+    if when_watched is not None:
+        raw["whenWatched"] = when_watched
+    if rating is not None:
+        raw["rating"] = rating
+    diary_entries = rel.get("diaryEntries")
+    if isinstance(diary_entries, list):
+        raw["diaryEntries"] = diary_entries
+    rewatched = rel.get("rewatched")
+    if rewatched is not None:
+        raw["rewatched"] = rewatched
+    return raw
+
+
 def _build_watchlist_candidate(
     entry: dict[str, Any],
     *,
@@ -581,6 +698,7 @@ def _build_event_raw(
 ) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "source": "letterboxd",
+        "mark_type": "diary",
         "entry_key": entry_key,
         "entry_id": entry_id,
         "film_id": film.film_id,
