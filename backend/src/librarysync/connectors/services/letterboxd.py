@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -122,12 +122,14 @@ class LetterboxdClient:
         client_secret: str,
         refresh_token: str,
         cookies: dict[str, str] | None = None,
+        throttle: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.api_base_url = api_base_url.rstrip("/")
         self.client_id = client_id
         self.client_secret = client_secret
         self.refresh_token = refresh_token
         self.cookies = cookies or {}
+        self._throttle = throttle
 
     async def fetch_me(self, access_token: str | None = None) -> dict:
         if access_token is None:
@@ -839,6 +841,8 @@ class LetterboxdClient:
         data: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> httpx.Response:
+        if self._throttle is not None:
+            await self._throttle()
         url = path if path.startswith("http") else f"{self.api_base_url}{path}"
         headers = {
             "Authorization": f"Bearer {access_token}",

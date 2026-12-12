@@ -127,6 +127,34 @@ async def test_full_walk_returns_all_pages_in_order(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+async def test_throttle_is_called_once_per_request(monkeypatch: pytest.MonkeyPatch):
+    pages = [
+        [film_item(f"a{i}") for i in range(3)],
+        [film_item(f"b{i}") for i in range(3)],
+    ]
+    handler, state = pages_handler(pages)
+    install_transport(monkeypatch, handler)
+
+    calls = 0
+
+    async def throttle() -> None:
+        nonlocal calls
+        calls += 1
+
+    client = LetterboxdClient(
+        api_base_url=DEFAULT_LETTERBOXD_API_BASE_URL,
+        client_id="id",
+        client_secret="secret",
+        refresh_token="token",
+        throttle=throttle,
+    )
+    await client.get_watched("token", MEMBER)
+
+    assert len(state["requests"]) == 2  # 2 pages = 2 HTTP requests
+    assert calls == 2  # throttle fires once per request
+
+
+@pytest.mark.asyncio
 async def test_full_walk_exposes_item_count(monkeypatch: pytest.MonkeyPatch):
     pages = [
         [film_item(f"a{i}") for i in range(3)],

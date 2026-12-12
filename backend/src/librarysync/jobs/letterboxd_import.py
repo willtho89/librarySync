@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -26,6 +27,7 @@ from librarysync.connectors.services.letterboxd import (
 from librarysync.connectors.services.pagination import PagedEntries
 from librarysync.core.integration_tokens import ensure_letterboxd_access_token
 from librarysync.core.integrations import load_integration_with_secrets
+from librarysync.core.rate_limiter import RATE_LIMITER
 from librarysync.core.ratings import coerce_star_rating
 from librarysync.core.watchlist_links import parse_letterboxd_list_urls
 from librarysync.core.watchlist_sources import (
@@ -370,12 +372,24 @@ async def _build_letterboxd_context(
         raw_member_id = integration.config.get("member_id")
         if raw_member_id is not None:
             member_id = str(raw_member_id).strip() or None
+
+    async def _throttle() -> None:
+        # Pace the import's Letterboxd requests at the configured per-minute
+        # rate. The import is a single in-flight run, so a rate-limit defers by
+        # waiting (not requeueing) until the bucket refills.
+        decision = await RATE_LIMITER.try_acquire(db, integration.user_id, "letterboxd")
+        if decision and not decision.allowed and decision.retry_at:
+            wait = (decision.retry_at - datetime.now(UTC)).total_seconds()
+            if wait > 0:
+                await asyncio.sleep(wait)
+
     client = LetterboxdClient(
         api_base_url=api_base_url,
         client_id=str(secret_data.get("client_id")),
         client_secret=str(secret_data.get("client_secret")),
         refresh_token=str(secret_data.get("refresh_token")),
         cookies=cookies,
+        throttle=_throttle,
     )
     access_token = await _ensure_letterboxd_access_token(db, integration.id, secret_data, client)
     if not member_id:
