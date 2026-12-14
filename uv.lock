@@ -540,7 +540,7 @@ wheels = [
 
 [[package]]
 name = "librarysync"
-version = "0.24.1"
+version = "0.24.2"
 source = { editable = "backend" }
 dependencies = [
     { name = "alembic" },
