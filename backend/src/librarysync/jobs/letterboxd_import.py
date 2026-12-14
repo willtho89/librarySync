@@ -23,7 +23,6 @@ from librarysync.connectors.services.letterboxd import (
     extract_when_watched,
     has_required_letterboxd_fields,
 )
-from librarysync.connectors.services.pagination import PagedEntries
 from librarysync.core.integration_tokens import ensure_letterboxd_access_token
 from librarysync.core.integrations import load_integration_with_secrets
 from librarysync.core.rate_limiter import RATE_LIMITER
@@ -126,10 +125,7 @@ async def _import_for_integration(
     mode = "seed" if lookback_days < 0 else "catchup"
     window_desc = window_start.isoformat() if window_start else "full"
     try:
-        if member_id:
-            films = await client.get_watched(access_token, member_id, since=window_start)
-        else:
-            films = PagedEntries()
+        films = await client.get_watched(access_token, member_id, since=window_start)
         entries = await client.fetch_recent_log_entries(access_token, since=window_start, member_id=member_id)
 
         # A truncated walk means we didn't see everything; fail before advancing
@@ -361,7 +357,7 @@ async def _build_letterboxd_context(
     db: AsyncSession,
     integration: Integration,
     secret_data: dict[str, object],
-) -> tuple[LetterboxdClient, str, str | None]:
+) -> tuple[LetterboxdClient, str, str]:
     api_base_url = DEFAULT_LETTERBOXD_API_BASE_URL
     if integration.config and integration.config.get("api_base_url"):
         api_base_url = str(integration.config["api_base_url"])
@@ -391,22 +387,18 @@ async def _build_letterboxd_context(
         try:
             me_payload = await client.fetch_me(access_token=access_token)
         except LetterboxdError as exc:
-            logger.info(
-                "Letterboxd /me lookup failed for user %s: %s",
-                integration.user_id,
-                exc,
-            )
-        else:
-            member_id = extract_member_id(me_payload)
-            member_name = extract_member_name(me_payload)
-            if member_id:
-                config = dict(integration.config or {})
-                config["member_id"] = member_id
-                if member_name:
-                    config["member_name"] = member_name
-                integration.config = config
-                db.add(integration)
-                await db.commit()
+            raise LetterboxdError(f"Letterboxd /me lookup failed for user {integration.user_id}: {exc}") from exc
+        member_id = extract_member_id(me_payload)
+        if not member_id:
+            raise LetterboxdError(f"Letterboxd /me response missing member id for user {integration.user_id}")
+        member_name = extract_member_name(me_payload)
+        config = dict(integration.config or {})
+        config["member_id"] = member_id
+        if member_name:
+            config["member_name"] = member_name
+        integration.config = config
+        db.add(integration)
+        await db.commit()
     return client, access_token, member_id
 
 

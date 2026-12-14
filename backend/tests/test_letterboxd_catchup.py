@@ -89,6 +89,7 @@ def run_strategy(
     watchlist_exc: Exception | None = None,
     watchlist_return: int = 0,
     token: str = "token",
+    context_exc: Exception | None = None,
 ):
     """Run the strategy with mocked fetches/flush; return (result, client, db, process_mock)."""
     strategy = LetterboxdImportStrategy(lookback_days=lookback_days)
@@ -113,7 +114,11 @@ def run_strategy(
         ),
         patch(
             "librarysync.jobs.letterboxd_import._build_letterboxd_context",
-            new=AsyncMock(return_value=(client, token, MEMBER)),
+            new=(
+                AsyncMock(side_effect=context_exc)
+                if context_exc is not None
+                else AsyncMock(return_value=(client, token, MEMBER))
+            ),
         ),
         patch(
             "librarysync.jobs.letterboxd_import.process_import_candidates",
@@ -229,6 +234,14 @@ class TestCatchupRun(unittest.TestCase):
     def test_diary_fetch_error_fails_and_keeps_watermark(self) -> None:
         cfg = {"history_watermark_at": NOW.isoformat()}
         result, _, _, _, row = run_strategy(cfg, diary_exc=LetterboxdError("boom"))
+        self.assertIsInstance(result, LetterboxdError)
+        self.assertEqual(row.config["history_watermark_at"], NOW.isoformat())
+
+    def test_context_failure_aborts_and_keeps_watermark(self) -> None:
+        # A /me failure (member id unresolvable) aborts the whole run before any
+        # fetch, so nothing is imported and the watermark is not advanced.
+        cfg = {"history_watermark_at": NOW.isoformat()}
+        result, _, _, _, row = run_strategy(cfg, context_exc=LetterboxdError("/me failed"))
         self.assertIsInstance(result, LetterboxdError)
         self.assertEqual(row.config["history_watermark_at"], NOW.isoformat())
 

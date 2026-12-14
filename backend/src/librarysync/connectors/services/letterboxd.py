@@ -481,17 +481,15 @@ class LetterboxdClient:
         self,
         access_token: str,
         since: datetime | None = None,
-        member_id: str | None = None,
+        *,
+        member_id: str,
     ) -> list[dict[str, Any]]:
         # since=None means "walk the whole diary" (full-history seed); a datetime
         # cuts the walk off at the first older entry.
+        if not member_id:
+            raise LetterboxdError("Letterboxd diary lookup requires member id")
         if since is not None and since.tzinfo is None:
             since = since.replace(tzinfo=UTC)
-        if not member_id:
-            me_payload = await self.fetch_me(access_token=access_token)
-            member_id = _extract_member_id(me_payload)
-        if not member_id:
-            raise LetterboxdError("Letterboxd /me response missing member id")
         since_date = since.date() if since is not None else None
         base_params = {
             "perPage": "100",
