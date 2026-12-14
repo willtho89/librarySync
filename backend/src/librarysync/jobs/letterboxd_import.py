@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -374,14 +373,10 @@ async def _build_letterboxd_context(
             member_id = str(raw_member_id).strip() or None
 
     async def _throttle() -> None:
-        # Pace the import's Letterboxd requests at the configured per-minute
-        # rate. The import is a single in-flight run, so a rate-limit defers by
-        # waiting (not requeueing) until the bucket refills.
-        decision = await RATE_LIMITER.try_acquire(db, integration.user_id, "letterboxd")
-        if decision and not decision.allowed and decision.retry_at:
-            wait = (decision.retry_at - datetime.now(UTC)).total_seconds()
-            if wait > 0:
-                await asyncio.sleep(wait)
+        # Reserve a rate-limit token before every Letterboxd request. A refused
+        # acquire is retried (after its wait) until reserved, so no request fires
+        # unreserved.
+        await RATE_LIMITER.acquire(db, integration.user_id, "letterboxd")
 
     client = LetterboxdClient(
         api_base_url=api_base_url,
