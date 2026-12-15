@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from librarysync.api.deps import get_db
 from librarysync.core.catalog_ordering import apply_catalog_ordering, build_show_progress_subquery
 from librarysync.core.external_catalog import (
+    DEPRECATED_STREMIO_EXTRA,
+    STREMIO_EXTRA,
     external_catalog_manifest_entry,
     normalize_external_filters,
 )
@@ -40,7 +42,6 @@ from librarysync.db.models import (
 
 router = APIRouter(prefix="/stremio-addon", tags=["stremio-addon"])
 
-STREMIO_EXTRA = ["search", "skip", "limit"]
 MAX_LIMIT = 100
 
 
@@ -236,7 +237,8 @@ def _build_manifest(
                 "type": stremio_type,
                 "id": catalog_id,
                 "name": catalog.get("name") or catalog_id,
-                "extraSupported": STREMIO_EXTRA,
+                "extra": STREMIO_EXTRA,
+                "extraSupported": DEPRECATED_STREMIO_EXTRA,
                 "pageSize": page_size,
                 "showInHome": show_in_home,
             }
@@ -258,7 +260,8 @@ def _build_manifest(
                 "type": stremio_type,
                 "id": custom.slug,
                 "name": custom.name,
-                "extraSupported": STREMIO_EXTRA,
+                "extra": STREMIO_EXTRA,
+                "extraSupported": DEPRECATED_STREMIO_EXTRA,
                 "pageSize": DEFAULT_PAGE_SIZE,
                 "showInHome": DEFAULT_SHOW_IN_HOME,
             }

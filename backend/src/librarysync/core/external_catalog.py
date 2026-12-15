@@ -36,6 +36,9 @@ from librarysync.core.watchlist_links import (
 from librarysync.db.models import MediaItem, StremioExternalCatalog, StremioExternalCatalogItem
 from librarysync.jobs.letterboxd_import import build_letterboxd_list_candidate
 
+STREMIO_EXTRA = [{"name": "search"}, {"name": "skip"}, {"name": "limit"}]
+DEPRECATED_STREMIO_EXTRA = ["search", "skip", "limit"]
+
 EXTERNAL_CATALOG_ORDER_BY = {"source", "random", *CatalogOrderBy.__args__}
 EXTERNAL_CATALOG_ORDER_DIR = {"asc", "desc"}
 EXTERNAL_CATALOG_DEFAULT_PAGE_SIZE = 30
@@ -186,7 +189,8 @@ def external_catalog_manifest_entry(catalog: StremioExternalCatalog) -> dict[str
         "type": catalog.source_catalog_type,
         "id": catalog.slug,
         "name": catalog.name,
-        "extraSupported": ["search", "skip", "limit"],
+        "extra": STREMIO_EXTRA,
+        "extraSupported": DEPRECATED_STREMIO_EXTRA,
         "pageSize": normalize_external_page_size(catalog.page_size),
         "showInHome": normalize_external_show_in_home(catalog.show_in_home),
     }
