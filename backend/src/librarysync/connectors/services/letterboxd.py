@@ -150,7 +150,9 @@ class LetterboxdClient:
                 status_code=exc.response.status_code,
             ) from exc
         except (httpx.RequestError, json.JSONDecodeError) as exc:
-            raise LetterboxdError(f"Letterboxd /me request failed: {exc}") from exc
+            raise LetterboxdError(
+                f"Letterboxd /me request failed ({type(exc).__name__}): {exc} for {me_url}"
+            ) from exc
 
     async def refresh_access_token(self) -> str:
         token = await self.refresh_access_token_payload()
@@ -187,7 +189,9 @@ class LetterboxdClient:
                 status_code=exc.response.status_code,
             ) from exc
         except (httpx.RequestError, json.JSONDecodeError) as exc:
-            raise LetterboxdError(f"Letterboxd token refresh failed: {exc}") from exc
+            raise LetterboxdError(
+                f"Letterboxd token refresh failed ({type(exc).__name__}): {exc} for {token_url}"
+            ) from exc
 
         if not isinstance(data, dict):
             raise LetterboxdError("Letterboxd token response was not JSON")
@@ -879,7 +883,9 @@ class LetterboxdClient:
                 response_body=_safe_body(exc.response.text),
             ) from exc
         except httpx.RequestError as exc:
-            raise LetterboxdError(f"Letterboxd request failed: {exc}") from exc
+            raise LetterboxdError(
+                f"Letterboxd request failed ({type(exc).__name__}): {exc} for {url}"
+            ) from exc
 
 
 def _extract_film_id(payload: Any) -> str | None:
