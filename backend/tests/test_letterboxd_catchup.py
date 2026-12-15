@@ -1,8 +1,9 @@
 """Quick-import (watermark window) tests for the Letterboxd import strategy.
 
 Covers window selection, the watermark advance, and fail-fast on fetch errors
-or truncated walks. Client fetches and the candidate flush are mocked; the
-watermark logic under test is the real ``_import_for_integration``.
+or cursor loops (a limit-reached walk succeeds). Client fetches and the
+candidate flush are mocked; the watermark logic under test is the real
+``_import_for_integration``.
 """
 
 import asyncio
@@ -245,12 +246,15 @@ class TestCatchupRun(unittest.TestCase):
         self.assertIsInstance(result, LetterboxdError)
         self.assertEqual(row.config["history_watermark_at"], NOW.isoformat())
 
-    def test_truncated_walk_fails_and_keeps_watermark(self) -> None:
+    def test_limit_reached_walk_succeeds_and_advances_watermark(self) -> None:
+        # A limit-reached (page-capped) walk succeeds: the newest entries are
+        # saved and the watermark advances (older entries beyond the cap are
+        # dropped). This is a known limit we own, not a failure.
         films = PagedEntries([film_item("p1")])
         films.truncated = True
-        cfg = {"history_watermark_at": NOW.isoformat()}
-        result, _, _, _, row = run_strategy(cfg, films=films)
-        self.assertIsInstance(result, LetterboxdError)
+        cfg = {"history_watermark_at": "2026-12-09T00:00:00+00:00"}
+        result, _, _, _, row = run_strategy(cfg, films=films, process_return=1)
+        self.assertEqual(result.imported, 1)
         self.assertEqual(row.config["history_watermark_at"], NOW.isoformat())
 
     def test_watermark_advances_to_now_not_max_seen(self) -> None:

@@ -493,7 +493,9 @@ class LetterboxdClient:
         since_date = since.date() if since is not None else None
         base_params = {
             "perPage": "100",
-            "sort": "Date",
+            # Sort by creation date (not diary date) so a new entry backdated
+            # into the past still lands at the top of the walk and is caught.
+            "sort": "WhenAdded",
             "member": member_id,
             "memberRelationship": "Owner",
             "where": "HasDiaryDate",
@@ -521,8 +523,13 @@ class LetterboxdClient:
             if hit_cutoff or not saw_recent:
                 break
             next_cursor = _extract_next_cursor(payload)
-            if not next_cursor or next_cursor == cursor:
+            if not next_cursor:
                 break
+            if next_cursor == cursor:
+                raise LetterboxdError(
+                    f"Letterboxd diary cursor did not advance for member {member_id} "
+                    f"(cursor={cursor!r}, entries={len(entries)}); possible API loop"
+                )
             cursor = next_cursor
             payload = await self._get_json("/log-entries", access_token, params={**base_params, "cursor": cursor})
         return entries
@@ -570,6 +577,7 @@ class LetterboxdClient:
             entries.item_count = item_count
         seen_ids: set[str] = set()
         pages_fetched = 0
+        prev_cursor: str | None = None
         while True:
             pages_fetched += 1
             stopped = False
@@ -589,9 +597,15 @@ class LetterboxdClient:
             cursor = _extract_next_cursor(payload)
             if not cursor:
                 return entries
+            if cursor == prev_cursor:
+                raise LetterboxdError(
+                    f"Letterboxd watched list cursor did not advance for member {member_id} "
+                    f"(cursor={cursor!r}, entries={len(entries)}, pages={pages_fetched}); possible API loop"
+                )
             if pages_fetched >= max_pages:
                 entries.truncated = True
                 return entries
+            prev_cursor = cursor
             payload = await self.fetch_watched(access_token, member_id, cursor=cursor, per_page=per_page)
 
     async def fetch_watchlist(

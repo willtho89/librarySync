@@ -128,11 +128,6 @@ async def _import_for_integration(
         films = await client.get_watched(access_token, member_id, since=window_start)
         entries = await client.fetch_recent_log_entries(access_token, since=window_start, member_id=member_id)
 
-        # A truncated walk means we didn't see everything; fail before advancing
-        # the watermark so the next run picks up where this one stopped.
-        if getattr(films, "truncated", False) or getattr(entries, "truncated", False):
-            raise LetterboxdError("Letterboxd import walk was truncated; run incomplete")
-
         candidates: list[ImportCandidate] = []
         diary_count = 0
         for entry in entries:

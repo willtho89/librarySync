@@ -316,6 +316,31 @@ async def test_page_cap_sets_truncated(monkeypatch: pytest.MonkeyPatch):
     assert len(state["requests"]) == 1
 
 
+def looping_handler(item: dict) -> tuple:
+    """Serve the same page forever with a fixed ``next`` cursor (a non-advancing cursor)."""
+    state = {"requests": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["requests"].append(request)
+        return httpx.Response(200, json={"next": "start=100", "items": [item]})
+
+    return handler, state
+
+
+@pytest.mark.asyncio
+async def test_watched_list_cursor_loop_fails(monkeypatch: pytest.MonkeyPatch):
+    # A non-advancing cursor is a Letterboxd API defect: the walk fails (rather
+    # than spin forever) so the run retries. The first page establishes the
+    # cursor; the second repeats it and trips the loop detection.
+    handler, state = looping_handler(film_item("a1"))
+    install_transport(monkeypatch, handler)
+
+    with pytest.raises(letterboxd.LetterboxdError, match="cursor did not advance"):
+        await make_client().get_watched("token", MEMBER)
+
+    assert len(state["requests"]) == 2
+
+
 def test_watched_item_without_relationships():
     item = film_item("a1", with_relationship=False)
     assert extract_watched_relationship(item, MEMBER) is None
