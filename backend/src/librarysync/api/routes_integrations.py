@@ -1263,6 +1263,9 @@ def _shorten_text(value: str, limit: int = 300) -> str:
 def _clear_letterboxd_profile(config: dict[str, object]) -> None:
     config.pop("member_id", None)
     config.pop("member_name", None)
+    # A reconnect starts fresh; drop the watermark so the first import re-covers
+    # instead of skipping from a stale point.
+    config.pop("history_watermark_at", None)
 
 
 def _clear_trakt_profile(config: dict[str, object]) -> None:

@@ -58,3 +58,35 @@ async def reencrypt_integration_secrets(db: AsyncSession) -> int:
         # Commit per row so each lock is held only for its own rewrite.
         await db.commit()
     return rotated
+
+
+async def clear_history_watermark(
+    db: AsyncSession,
+    user_id: str,
+    provider: str | None = None,
+) -> bool:
+    """Clear the "how far we've imported" watermark so the next import re-covers.
+
+    Wiping history (clear-all, resetting a provider's import history, or
+    disconnecting) leaves the watermark pointing past what's stored, so the next
+    import would skip the wiped range. This removes it from the affected
+    integration(s). ``provider=None`` clears all of the user's. Changes are
+    staged, not committed — the caller commits. Returns True if anything changed.
+    """
+    if provider is not None:
+        query = select(Integration).where(
+            Integration.user_id == user_id,
+            Integration.provider == provider,
+        )
+    else:
+        query = select(Integration).where(Integration.user_id == user_id)
+    result = await db.execute(query)
+    cleared = False
+    for integration in result.scalars().all():
+        if integration.config and "history_watermark_at" in integration.config:
+            config = dict(integration.config)
+            config.pop("history_watermark_at", None)
+            integration.config = config
+            db.add(integration)
+            cleared = True
+    return cleared

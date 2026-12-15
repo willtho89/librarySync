@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -122,12 +122,14 @@ class LetterboxdClient:
         client_secret: str,
         refresh_token: str,
         cookies: dict[str, str] | None = None,
+        throttle: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.api_base_url = api_base_url.rstrip("/")
         self.client_id = client_id
         self.client_secret = client_secret
         self.refresh_token = refresh_token
         self.cookies = cookies or {}
+        self._throttle = throttle
 
     async def fetch_me(self, access_token: str | None = None) -> dict:
         if access_token is None:
@@ -148,7 +150,7 @@ class LetterboxdClient:
                 status_code=exc.response.status_code,
             ) from exc
         except (httpx.RequestError, json.JSONDecodeError) as exc:
-            raise LetterboxdError("Letterboxd /me request failed") from exc
+            raise LetterboxdError(f"Letterboxd /me request failed ({type(exc).__name__}): {exc} for {me_url}") from exc
 
     async def refresh_access_token(self) -> str:
         token = await self.refresh_access_token_payload()
@@ -185,7 +187,9 @@ class LetterboxdClient:
                 status_code=exc.response.status_code,
             ) from exc
         except (httpx.RequestError, json.JSONDecodeError) as exc:
-            raise LetterboxdError("Letterboxd token refresh failed") from exc
+            raise LetterboxdError(
+                f"Letterboxd token refresh failed ({type(exc).__name__}): {exc} for {token_url}"
+            ) from exc
 
         if not isinstance(data, dict):
             raise LetterboxdError("Letterboxd token response was not JSON")
@@ -478,50 +482,31 @@ class LetterboxdClient:
     async def fetch_recent_log_entries(
         self,
         access_token: str,
-        since: datetime,
-        member_id: str | None = None,
-        per_page: int = 20,
-        max_pages: int = 10,
-        year: int | None = None,
-        month: int | None = None,
+        since: datetime | None = None,
+        *,
+        member_id: str,
     ) -> list[dict[str, Any]]:
-        if since.tzinfo is None:
+        # since=None means "walk the whole diary" (full-history seed); a datetime
+        # cuts the walk off at the first older entry.
+        if not member_id:
+            raise LetterboxdError("Letterboxd diary lookup requires member id")
+        if since is not None and since.tzinfo is None:
             since = since.replace(tzinfo=UTC)
-        if not member_id:
-            me_payload = await self.fetch_me(access_token=access_token)
-            member_id = _extract_member_id(me_payload)
-        if not member_id:
-            raise LetterboxdError("Letterboxd /me response missing member id")
-        since_date = since.date()
-        try:
-            path, base_params, payload = await self._resolve_log_entries_strategy(
-                access_token,
-                per_page,
-                member_id=member_id,
-                year=year,
-                month=month,
-            )
-        except LetterboxdError as exc:
-            if year is None and month is None:
-                raise
-            if exc.status_code not in {400, 404}:
-                raise
-            logger.info("Letterboxd log entry filters not supported, retrying without month/year")
-            path, base_params, payload = await self._resolve_log_entries_strategy(
-                access_token,
-                per_page,
-                member_id=member_id,
-            )
+        since_date = since.date() if since is not None else None
+        base_params = {
+            "perPage": "100",
+            # Sort by creation date (not diary date) so a new entry backdated
+            # into the past still lands at the top of the walk and is caught.
+            "sort": "WhenAdded",
+            "member": member_id,
+            "memberRelationship": "Owner",
+            "where": "HasDiaryDate",
+        }
+        payload = await self._get_json("/log-entries", access_token, params=base_params)
         entries: list[dict[str, Any]] = []
         cursor: str | None = None
-        for page_index in range(max_pages):
-            page_payload = payload
-            if page_index > 0:
-                params = dict(base_params)
-                if cursor:
-                    params["cursor"] = cursor
-                page_payload = await self._get_json(path, access_token, params=params)
-            page_entries = _extract_log_entries(page_payload)
+        while True:
+            page_entries = _extract_log_entries(payload)
             if not page_entries:
                 break
             saw_recent = False
@@ -530,63 +515,100 @@ class LetterboxdClient:
                 entry_dt = _extract_log_entry_datetime(entry)
                 if entry_dt is None:
                     continue
-                if entry_dt.date() >= since_date:
+                if since_date is None or entry_dt.date() >= since_date:
                     entries.append(entry)
                     saw_recent = True
                     continue
                 if saw_recent:
                     hit_cutoff = True
                     break
-            next_cursor = _extract_next_cursor(page_payload)
             if hit_cutoff or not saw_recent:
                 break
-            if not next_cursor or next_cursor == cursor:
+            next_cursor = _extract_next_cursor(payload)
+            if not next_cursor:
                 break
+            if next_cursor == cursor:
+                raise LetterboxdError(
+                    f"Letterboxd diary cursor did not advance for member {member_id} "
+                    f"(cursor={cursor!r}, entries={len(entries)}); possible API loop"
+                )
             cursor = next_cursor
+            payload = await self._get_json("/log-entries", access_token, params={**base_params, "cursor": cursor})
         return entries
 
-    async def get_history(
+    async def fetch_watched(
         self,
         access_token: str,
-        days: int | None = None,
+        member_id: str,
+        *,
+        cursor: str | None = None,
+        per_page: int = 100,
+    ) -> dict[str, Any]:
+        if not member_id:
+            raise LetterboxdError("Letterboxd watched list lookup requires member id")
+        params = {
+            "member": member_id,
+            "memberRelationship": "Watched",
+            "sort": "DateLatestFirst",
+            "perPage": str(per_page),
+            "countItems": "true",
+        }
+        if cursor:
+            params["cursor"] = cursor
+        return await self._get_json("/films", access_token, params=params)
+
+    async def get_watched(
+        self,
+        access_token: str,
+        member_id: str,
+        *,
         since: datetime | None = None,
-        member_id: str | None = None,
-        per_page: int = 20,
-        max_pages: int = 10,
-        reverse: bool = False,
-        stop_after_empty_months: int | None = None,
-    ) -> list[dict[str, Any]]:
-        if since is None and days is not None:
-            since = datetime.now(UTC) - timedelta(days=days)
-        if since is None:
-            since = datetime.now(UTC)
-        now = datetime.now(UTC)
-        resolved_member_id = member_id
-        if not resolved_member_id:
-            me_payload = await self.fetch_me(access_token=access_token)
-            resolved_member_id = _extract_member_id(me_payload)
-        if not resolved_member_id:
-            raise LetterboxdError("Letterboxd /me response missing member id")
-        entries: list[dict[str, Any]] = []
-        empty_streak = 0
-        for year, month in _iter_months(since.date(), now.date(), reverse=reverse):
-            month_entries = await self.fetch_recent_log_entries(
-                access_token,
-                since,
-                member_id=resolved_member_id,
-                per_page=per_page,
-                max_pages=max_pages,
-                year=year,
-                month=month,
-            )
-            if month_entries:
-                entries.extend(month_entries)
-                empty_streak = 0
-                continue
-            empty_streak += 1
-            if stop_after_empty_months and empty_streak >= stop_after_empty_months:
-                break
-        return entries
+        per_page: int = 100,
+        max_pages: int = 100,
+    ) -> PagedEntries:
+        """Walk the watched list newest first; ``since`` stops at the first older item (inclusive).
+
+        ``truncated`` is set when ``max_pages`` is reached before the list ends.
+        """
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=UTC)
+        payload = await self.fetch_watched(access_token, member_id, per_page=per_page)
+        entries = PagedEntries()
+        item_count = payload.get("itemCount")
+        if isinstance(item_count, int):
+            entries.item_count = item_count
+        seen_ids: set[str] = set()
+        pages_fetched = 0
+        prev_cursor: str | None = None
+        while True:
+            pages_fetched += 1
+            stopped = False
+            for item in _extract_watchlist_items(payload):
+                when_watched = extract_when_watched(extract_watched_relationship(item, member_id))
+                if since is not None and when_watched is not None and when_watched < since:
+                    stopped = True
+                    break
+                film_id = item.get("id")
+                if isinstance(film_id, str):
+                    if film_id in seen_ids:
+                        continue
+                    seen_ids.add(film_id)
+                entries.append(item)
+            if stopped:
+                return entries
+            cursor = _extract_next_cursor(payload)
+            if not cursor:
+                return entries
+            if cursor == prev_cursor:
+                raise LetterboxdError(
+                    f"Letterboxd watched list cursor did not advance for member {member_id} "
+                    f"(cursor={cursor!r}, entries={len(entries)}, pages={pages_fetched}); possible API loop"
+                )
+            if pages_fetched >= max_pages:
+                entries.truncated = True
+                return entries
+            prev_cursor = cursor
+            payload = await self.fetch_watched(access_token, member_id, cursor=cursor, per_page=per_page)
 
     async def fetch_watchlist(
         self,
@@ -737,37 +759,6 @@ class LetterboxdClient:
         path = f"/list/{list_id}"
         return await self._get_json(path, access_token)
 
-    async def _resolve_log_entries_strategy(
-        self,
-        access_token: str,
-        per_page: int,
-        member_id: str | None = None,
-        year: int | None = None,
-        month: int | None = None,
-    ) -> tuple[str, dict[str, str], dict[str, Any]]:
-        if not member_id:
-            raise LetterboxdError("Letterboxd log entry lookup requires member id")
-        member_value = member_id
-        base_params = {
-            "perPage": str(per_page),
-            "sort": "Date",
-            "member": member_value,
-            "memberRelationship": "Owner",
-            "where": "HasDiaryDate",
-        }
-        if year is not None:
-            base_params["year"] = str(year)
-        if month is not None:
-            base_params["month"] = str(month)
-        try:
-            payload = await self._get_json("/log-entries", access_token, params=base_params)
-            return "/log-entries", base_params, payload
-        except LetterboxdError as exc:
-            if exc.status_code not in {400, 404}:
-                raise
-
-        raise LetterboxdError("Letterboxd log entry lookup failed", status_code=404)
-
     async def _get_json(self, path: str, access_token: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         response = await self._request(
             "GET",
@@ -864,6 +855,8 @@ class LetterboxdClient:
         data: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> httpx.Response:
+        if self._throttle is not None:
+            await self._throttle()
         url = path if path.startswith("http") else f"{self.api_base_url}{path}"
         headers = {
             "Authorization": f"Bearer {access_token}",
@@ -888,7 +881,7 @@ class LetterboxdClient:
                 response_body=_safe_body(exc.response.text),
             ) from exc
         except httpx.RequestError as exc:
-            raise LetterboxdError("Letterboxd request failed") from exc
+            raise LetterboxdError(f"Letterboxd request failed ({type(exc).__name__}): {exc} for {url}") from exc
 
 
 def _extract_film_id(payload: Any) -> str | None:
@@ -1180,31 +1173,6 @@ def _parse_datetime_value(value: Any) -> datetime | None:
     )
 
 
-def _iter_months(start: date, end: date, *, reverse: bool = False) -> Iterable[tuple[int, int]]:
-    if start > end:
-        start, end = end, start
-    if reverse:
-        year = end.year
-        month = end.month
-        while (year, month) >= (start.year, start.month):
-            yield year, month
-            if month == 1:
-                year -= 1
-                month = 12
-            else:
-                month -= 1
-        return
-    year = start.year
-    month = start.month
-    while (year, month) <= (end.year, end.month):
-        yield year, month
-        if month == 12:
-            year += 1
-            month = 1
-        else:
-            month += 1
-
-
 def extract_member_id(payload: Any) -> str | None:
     return _extract_member_id(payload)
 
@@ -1219,6 +1187,48 @@ def extract_watchlist_list_id(payload: Any) -> str | None:
 
 def extract_watchlist_list_id_from_lists(payload: Any) -> str | None:
     return _extract_watchlist_list_id_from_lists(payload)
+
+
+def extract_watched_relationship(item: Any, member_id: str | None = None) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    relationships = item.get("relationships")
+    if not isinstance(relationships, list):
+        return None
+    candidates: list[dict[str, Any]] = []
+    for rel in relationships:
+        if isinstance(rel, dict):
+            inner = rel.get("relationship")
+            if isinstance(inner, dict):
+                candidates.append(inner)
+    if not candidates:
+        return None
+    if member_id:
+        for rel in candidates:
+            if str(rel.get("memberId") or "") == str(member_id):
+                return rel
+    return candidates[0]
+
+
+def extract_when_watched(relationship: Any) -> datetime | None:
+    if not isinstance(relationship, dict):
+        return None
+    return _parse_datetime_value(relationship.get("whenWatched"))
+
+
+def extract_diary_entry_ids(relationship: Any) -> list[str]:
+    if not isinstance(relationship, dict):
+        return []
+    entries = relationship.get("diaryEntries")
+    if not isinstance(entries, list):
+        return []
+    return [str(entry) for entry in entries if entry is not None]
+
+
+def extract_rewatched(relationship: Any) -> bool:
+    if not isinstance(relationship, dict):
+        return False
+    return relationship.get("rewatched") is True
 
 
 def _extract_member_id(payload: Any) -> str | None:

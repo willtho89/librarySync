@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -72,6 +73,10 @@ class RateLimiter:
                 db.add(bucket)
                 return RateLimitDecision(True, None)
             last_refill = bucket.last_refill_at or bucket.updated_at or now
+            # SQLite drops the timezone on stored datetimes, so last_refill can
+            # come back without one; attach UTC so it can be subtracted from now.
+            if last_refill.tzinfo is None:
+                last_refill = last_refill.replace(tzinfo=UTC)
             elapsed = max((now - last_refill).total_seconds(), 0.0)
             tokens = min(config.capacity, bucket.tokens + elapsed * config.refill_per_second)
             if tokens < cost:
@@ -84,6 +89,28 @@ class RateLimiter:
             bucket.last_refill_at = now
             bucket.updated_at = now
             return RateLimitDecision(True, None)
+
+    async def acquire(
+        self,
+        db: AsyncSession,
+        user_id: str,
+        provider: str,
+        now: datetime | None = None,
+        cost: float = 1.0,
+    ) -> None:
+        """Block until ``cost`` tokens are reserved (the blocking ``try_acquire``).
+
+        A refusal reports ``retry_at`` without consuming a token, so sleep and retry
+        until one is reserved. ``retry_at`` is always set on a refusal, so this always
+        makes progress (no busy-spin).
+        """
+        while True:
+            decision = await self.try_acquire(db, user_id, provider, now=now, cost=cost)
+            if decision is None or decision.allowed:
+                return
+            wait = (decision.retry_at - datetime.now(UTC)).total_seconds()
+            if wait > 0:
+                await asyncio.sleep(wait)
 
 
 def _per_minute_config(limit: int) -> RateLimitConfig | None:
