@@ -8,8 +8,8 @@ version = "0.25.1"
 description = "librarySync backend"
 requires-python = ">=3.13"
 dependencies = [
-  "fastapi>=0.167.0",
-  "uvicorn[standard]>=0.56.0",
+  "fastapi>=0.168.3",
+  "uvicorn[standard]>=0.58.0",
   "jinja2>=3.1.6",
   "sqlalchemy>=2.1.9",
   "alembic>=1.20.0",
