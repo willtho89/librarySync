@@ -140,8 +140,8 @@ class LetterboxdClient:
             "Accept": "application/json",
         }
         try:
-            async with get_http_client(timeout=15.0, headers=headers) as client:
-                response = await client.get(me_url, cookies=self.cookies)
+            async with get_http_client(timeout=15.0, headers=headers, cookies=self.cookies) as client:
+                response = await client.get(me_url)
                 response.raise_for_status()
                 return response.json()
         except httpx.HTTPStatusError as exc:
@@ -166,18 +166,16 @@ class LetterboxdClient:
         }
         headers = {"Accept": "application/json"}
         try:
-            async with get_http_client(timeout=15.0, headers=headers) as client:
+            async with get_http_client(timeout=15.0, headers=headers, cookies=self.cookies) as client:
                 response = await client.post(
                     token_url,
                     data=payload,
-                    cookies=self.cookies,
                 )
                 if response.status_code == 404:
                     fallback_url = f"{self.api_base_url}/oauth/token"
                     response = await client.post(
                         fallback_url,
                         data=payload,
-                        cookies=self.cookies,
                     )
                 response.raise_for_status()
                 data = response.json()
@@ -863,14 +861,13 @@ class LetterboxdClient:
             "Accept": "application/json",
         }
         try:
-            async with get_http_client(timeout=15.0, headers=headers) as client:
+            async with get_http_client(timeout=15.0, headers=headers, cookies=self.cookies) as client:
                 response = await client.request(
                     method,
                     url,
                     params=params,
                     data=data,
                     json=json_body,
-                    cookies=self.cookies,
                 )
                 response.raise_for_status()
                 return response

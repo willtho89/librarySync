@@ -65,11 +65,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Dependencies are already installed in the builder. Drop the base image's
 # unused installer and its bundled copy, including vulnerable vendored libraries.
-RUN /usr/local/bin/python -m pip uninstall --yes pip && \
+RUN site="$(/usr/local/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" && \
+    test -d "$site/pip" && \
+    rm -rf "$site/pip" "$site"/pip-*.dist-info /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.15 && \
     /usr/local/bin/python -c "import pathlib, ensurepip, shutil; shutil.rmtree(pathlib.Path(ensurepip.__file__).parent)"
 
 RUN groupadd --system --gid 10001 app && \
-    useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app
+    useradd --system -K SYS_UID_MAX=10001 --uid 10001 --gid app --create-home --home-dir /home/app app
 
 COPY --from=builder /app/.venv /app/.venv
 

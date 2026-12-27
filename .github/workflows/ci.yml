@@ -27,6 +27,7 @@ jobs:
           POSTGRES_USER: librarysync
           POSTGRES_PASSWORD: librarysync
           POSTGRES_DB: librarysync_test
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
         ports:
           - 5432:5432
         options: >-
@@ -131,7 +132,9 @@ jobs:
           # Report only for now; switch to "1" to block PRs on fixable findings.
           exit-code: "0"
 
-      - name: Verify Python 3.15 in the runtime image
-        run: >-
-          docker run --rm --network none --entrypoint python librarysync:ci
-          -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15))'
+      - name: Verify Python 3.15, runtime identity and absence of installers
+        run: |
+          docker run --rm --network none --entrypoint python librarysync:ci \
+            -c 'import os, sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15) or (os.getuid(), os.getgid()) != (10001, 10001))'
+          docker run --rm --network none --entrypoint /usr/local/bin/python librarysync:ci \
+            -c 'import importlib.util, sys; sys.exit(any(importlib.util.find_spec(m) for m in ("pip", "ensurepip")))'

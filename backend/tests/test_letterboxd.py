@@ -81,7 +81,7 @@ def install_transport(monkeypatch: pytest.MonkeyPatch, handler) -> None:
     monkeypatch.setattr(
         letterboxd,
         "get_http_client",
-        lambda **_kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs),
     )
 
 
@@ -465,3 +465,29 @@ def test_relationship_matching_member_id():
     assert relationship is not None
     assert relationship["memberId"] == MEMBER
     assert extract_diary_entry_ids(relationship) == ["mine"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+async def test_cookies_cover_refresh_fallback_and_api_without_leaking(monkeypatch: pytest.MonkeyPatch):
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.url.path.split("/v0")[-1], request.headers.get("cookie")))
+        if request.url.path.endswith("/auth/token"):
+            return httpx.Response(404)
+        return httpx.Response(200, json={"access_token": "fixture"})
+
+    install_transport(monkeypatch, handler)
+    client = make_client()
+    client.cookies = {"session": "first"}
+    await client.fetch_me()
+    await client._request("GET", "/films", "fixture")
+    await make_client().fetch_me("fixture")
+    assert requests == [
+        ("/auth/token", "session=first"),
+        ("/oauth/token", "session=first"),
+        ("/me", "session=first"),
+        ("/films", "session=first"),
+        ("/me", None),
+    ]
