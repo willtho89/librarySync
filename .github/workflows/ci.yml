@@ -87,7 +87,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --strict-allow-scripts
 
       - name: Build CSS
         working-directory: frontend

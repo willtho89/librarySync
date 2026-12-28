@@ -238,6 +238,8 @@ Example values (replace `example.com` with your domain):
    disposable Postgres database to include the PostgreSQL and migration tests (CI does).
 8. Styles: edit `frontend/input.css`, then `cd frontend && npm ci && npm run build:css` and commit
    the rebuilt `backend/src/librarysync/static/styles.css` (CI checks it is up to date).
+   The frontend uses prebuilt Parcel watcher binaries. Its optional source-build script is disabled.
+   Run `npm ci --strict-allow-scripts` to check the install policy after dependency updates.
 
 A `justfile` wraps these (`just sync`, `just test`, `just lint`, `just fmt`, `just css`,
 `just dev-api`, `just dev-worker`), and `.pre-commit-config.yaml` runs Ruff on commit.

@@ -13,5 +13,8 @@
     "build:css": "tailwindcss -i ./input.css -o ../backend/src/librarysync/static/styles.css --minify",
     "watch:css": "tailwindcss -i ./input.css -o ../backend/src/librarysync/static/styles.css --watch",
     "build:chart": "cp node_modules/chart.js/dist/chart.umd.min.js ../backend/src/librarysync/static/chart.min.js && cp node_modules/chart.js/dist/chart.umd.min.js.map ../backend/src/librarysync/static/chart.umd.min.js.map"
+  },
+  "allowScripts": {
+    "@parcel/watcher": false
   }
 }

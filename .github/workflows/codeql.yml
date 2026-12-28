@@ -24,6 +24,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Use the project Python distribution for extraction
+        if: matrix.language == 'python'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
