@@ -2,7 +2,7 @@
   "name": "librarysync-frontend",
   "private": true,
   "dependencies": {
-    "chart.js": "^4.6.3"
+    "chart.js": "^4.6.4"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.5",
