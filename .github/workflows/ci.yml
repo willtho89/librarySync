@@ -89,14 +89,14 @@ jobs:
         working-directory: frontend
         run: npm ci --strict-allow-scripts
 
-      - name: Build CSS
+      - name: Build frontend assets
         working-directory: frontend
-        run: npm run build:css
+        run: npm run build
 
-      - name: Check committed CSS is up to date
+      - name: Check committed frontend assets are up to date
         run: |
-          if ! git diff --exit-code -- backend/src/librarysync/static/styles.css; then
-            echo "::error::styles.css is stale; run 'npm run build:css' in frontend/ and commit the result."
+          if ! git diff --exit-code -- backend/src/librarysync/static/{styles.css,chart.min.js,chart.umd.min.js.map}; then
+            echo "::error::Frontend assets are stale; run 'npm run build' in frontend/ and commit the result."
             exit 1
           fi
 
