@@ -543,7 +543,7 @@ wheels = [
 
 [[package]]
 name = "librarysync"
-version = "0.25.3"
+version = "0.25.4"
 source = { editable = "backend" }
 dependencies = [
     { name = "alembic" },
